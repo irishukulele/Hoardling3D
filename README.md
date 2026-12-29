@@ -32,6 +32,14 @@ python3 -m venv .venv
 ./run.sh
 ```
 
+### As a Mac app
+
+```bash
+.venv/bin/python tools/make_app.py
+```
+
+This puts **Hoardling3D.app** in `~/Applications`, with the dragon icon. Open it from Finder, Spotlight or Launchpad, or drag it to the Dock. The app runs the code in this folder, so it picks up changes automatically. Run the command again only if you recreate `.venv` or upgrade Python.
+
 ## Where data lives
 
 Your model files are never modified. The app only reads them.
