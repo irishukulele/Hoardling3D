@@ -96,9 +96,9 @@ HEAD = f"""
 
 WATER = """
   <path d="M 16 370 Q 58 354 100 370 T 180 370 T 260 370 T 340 370 T 420 370 T 496 368 L 496 388 A 108 108 0 0 1 388 496 L 124 496 A 108 108 0 0 1 16 388 Z"
-        fill="#2f7fe0" opacity="0.85"/>
+        fill="#1f56b0" opacity="0.95"/>
   <path d="M 70 400 Q 95 390 120 400 M 300 420 Q 325 410 350 420 M 380 396 Q 400 388 420 396"
-        fill="none" stroke="#8cc4ff" stroke-width="5" stroke-linecap="round"/>
+        fill="none" stroke="#7fb4f2" stroke-width="5" stroke-linecap="round"/>
 """
 
 SPARKLE = """
@@ -113,12 +113,12 @@ def mark(with_background=True):
         bg = """
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#22325a"/>
-      <stop offset="1" stop-color="#0e1630"/>
+      <stop offset="0" stop-color="#7fb4f2"/>
+      <stop offset="1" stop-color="#4a7fcf"/>
     </linearGradient>
   </defs>
   <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
-  <circle cx="300" cy="230" r="170" fill="#2c4380" opacity="0.55"/>
+  <circle cx="300" cy="230" r="170" fill="#b5d6ff" opacity="0.45"/>
 """
     return (
         bg
