@@ -6,5 +6,7 @@ lxml
 pyvista
 pyvistaqt
 fast-simplification
+# Text from PDFs, for search
+pypdfium2
 # STEP (.step/.stp) support
 cadquery-ocp

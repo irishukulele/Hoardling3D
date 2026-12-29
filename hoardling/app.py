@@ -1,5 +1,6 @@
 """Hoardling3D main window."""
 
+import html
 import os
 import subprocess
 import sys
@@ -9,6 +10,7 @@ os.environ.setdefault("QT_API", "pyside6")
 
 from PySide6.QtCore import (
     QAbstractTableModel,
+    QThread,
     QDateTime,
     QItemSelectionModel,
     QLocale,
@@ -58,6 +60,7 @@ from PySide6.QtWidgets import (
 )
 
 from hoardling import __version__
+from hoardling.indexer import IndexThread
 from hoardling.library import SORTS, Library, ScanThread
 from hoardling.loader import mesh_stats
 from hoardling.thumbnails import THUMB_SIZE, ThumbnailManager
@@ -169,19 +172,27 @@ class ModelTable(QAbstractTableModel):
         self._broken = QIcon(placeholder("No preview"))
 
     def set_rows(self, rows):
-        self.beginResetModel()
+        old_paths = [r["path"] for r in self.rows]
         self._library_order = rows
+        if [r["path"] for r in self._sorted(rows)] == old_paths:
+            # Same models in the same order (e.g. a refresh while indexing): update in place,
+            # so the view keeps its scroll position and selection.
+            self._apply_sort()
+            if self.rows:
+                self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, len(COLUMNS) - 1))
+            return
+        self.beginResetModel()
         self._apply_sort()
         self.endResetModel()
 
-    def _apply_sort(self):
+    def _sorted(self, rows):
         column, order = self._sort
         if column < 0:
-            self.rows = list(self._library_order)
-        else:
-            self.rows = sorted(
-                self._library_order, key=self.SORT_KEYS[column], reverse=order == Qt.SortOrder.DescendingOrder
-            )
+            return list(rows)
+        return sorted(rows, key=self.SORT_KEYS[column], reverse=order == Qt.SortOrder.DescendingOrder)
+
+    def _apply_sort(self):
+        self.rows = self._sorted(self._library_order)
         self._index_of = {r["path"]: i for i, r in enumerate(self.rows)}
 
     def sort(self, column, order=Qt.SortOrder.AscendingOrder):
@@ -251,14 +262,23 @@ class ModelTable(QAbstractTableModel):
 
 
 class DetailsPanel(QWidget):
-    def __init__(self, parent=None):
+    MAX_META_SHOWN = 400
+
+    def __init__(self, docs_for, parent=None):
         super().__init__(parent)
         self.row = None
+        self.docs_for = docs_for  # path -> document paths that describe the model
         self.name = QLabel(wordWrap=True)
         self.name.setStyleSheet("font-size: 16px; font-weight: 600;")
         self.kind, self.size, self.dims, self.tris = QLabel(), QLabel(), QLabel(), QLabel()
         self.folder = QLabel(wordWrap=True)
         self.folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.docs = QLabel(wordWrap=True)
+        self.docs.setTextFormat(Qt.TextFormat.RichText)
+        self.docs.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
+        self.meta = QLabel(wordWrap=True)
+        self.meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.meta.setStyleSheet("color: #6b6b75;")
         self.tags = QLineEdit(placeholderText="e.g. dragon, gift, PETG")
         self.favorite = QCheckBox("★ Favorite")
         self.reveal = QPushButton("Show in Finder" if sys.platform == "darwin" else "Show in folder")
@@ -271,6 +291,8 @@ class DetailsPanel(QWidget):
         form.addRow("Dimensions", self.dims)
         form.addRow("Triangles", self.tris)
         form.addRow("Location", self.folder)
+        form.addRow("Documents", self.docs)
+        form.addRow("In the file", self.meta)
         form.addRow("Tags", self.tags)
 
         buttons = QHBoxLayout()
@@ -286,12 +308,12 @@ class DetailsPanel(QWidget):
         self.show_row(None)
 
     def show_row(self, row):
-        self.row = row
+        previous, self.row = self.row, row
         for w in (self.tags, self.favorite, self.reveal, self.open):
             w.setEnabled(row is not None)
         if row is None:
             self.name.setText("No model selected")
-            for w in (self.kind, self.size, self.dims, self.tris, self.folder):
+            for w in (self.kind, self.size, self.dims, self.tris, self.folder, self.docs, self.meta):
                 w.setText("—")
             self.tags.clear()
             self.favorite.setChecked(False)
@@ -302,7 +324,21 @@ class DetailsPanel(QWidget):
         self.dims.setText(format_dims(row))
         self.tris.setText("…" if row.get("tris") is None else f"{row['tris']:,}")
         self.folder.setText(str(Path(row["path"]).parent))
-        self.tags.setText(row["tags"])
+        docs = self.docs_for(row["path"])
+        self.docs.setText(
+            "<br>".join(
+                f'<a href="{html.escape(QUrl.fromLocalFile(d).toString())}">{html.escape(Path(d).name)}</a>' for d in docs
+            )
+            or "—"
+        )
+        self.docs.setToolTip("\n".join(docs))
+        meta = row.get("meta") or ""
+        if len(meta) > self.MAX_META_SHOWN:
+            meta = meta[: self.MAX_META_SHOWN].rsplit(" ", 1)[0] + " …"
+        self.meta.setText(meta or "—")
+        same_model = previous is not None and previous["path"] == row["path"]
+        if not (same_model and self.tags.hasFocus()):  # don't overwrite tags being typed
+            self.tags.setText(row["tags"])
         self.favorite.blockSignals(True)
         self.favorite.setChecked(bool(row["favorite"]))
         self.favorite.blockSignals(False)
@@ -318,6 +354,10 @@ class MainWindow(QMainWindow):
         cache_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation))
         self.library = Library(data_dir / "library.sqlite3")
         self.thumbs = ThumbnailManager(cache_dir / "thumbnails", THUMB_SIZE, self)
+        self.indexer = IndexThread(self.library.db_path, self)
+        self.indexer.batchSaved.connect(lambda: self.index_refresh_timer.start())
+        self.indexer.finished.connect(self._on_index_finished)
+        self._closing = False
         self.thumbs.ready.connect(self._on_thumbnail)
         self.scan_thread = None
         self._scan_queue = []
@@ -330,6 +370,9 @@ class MainWindow(QMainWindow):
 
         self.search_timer = QTimer(self, singleShot=True, interval=200)
         self.search_timer.timeout.connect(self.refresh)
+        # While indexing, refresh search results now and then, so newly indexed matches appear.
+        self.index_refresh_timer = QTimer(self, singleShot=True, interval=1500)
+        self.index_refresh_timer.timeout.connect(self._on_index_progress)
         self.status_timer = QTimer(self, interval=500)
         self.status_timer.timeout.connect(self._update_status)
         self.status_timer.start()
@@ -345,6 +388,7 @@ class MainWindow(QMainWindow):
 
         self._reload_sidebar()
         self.refresh()
+        self.start_indexing()  # anything left over from last time
         if self.library.folders():
             self.rescan()
 
@@ -390,7 +434,7 @@ class MainWindow(QMainWindow):
         tb.addAction(self.preview_action)
         tb.addSeparator()
 
-        self.search = QLineEdit(placeholderText="Search names, tags, folders…", clearButtonEnabled=True)
+        self.search = QLineEdit(placeholderText="Search names, tags, folders, readmes, PDFs…", clearButtonEnabled=True)
         self.search.setMinimumWidth(320)
         self.search.textChanged.connect(lambda: self.search_timer.start())
         tb.addWidget(self.search)
@@ -467,7 +511,7 @@ class MainWindow(QMainWindow):
 
         self.viewer = ModelViewer()
         self.viewer.meshLoaded.connect(self._on_mesh_loaded)
-        self.details = DetailsPanel()
+        self.details = DetailsPanel(self.library.docs_for)
         self.details.tags.editingFinished.connect(self._save_tags)
         self.details.favorite.toggled.connect(self._save_favorite)
         self.details.reveal.clicked.connect(lambda: self.details.row and reveal_in_file_manager(self.details.row["path"]))
@@ -543,11 +587,33 @@ class MainWindow(QMainWindow):
         if self._scan_queue:
             self.rescan(list(self._scan_queue))
 
-    def _on_scanned(self, folder, files):
+    def _on_scanned(self, folder, files, docs):
         if folder not in self.library.folders():
             return  # removed while scanning
-        self.library.sync_folder(folder, files)
+        self.library.sync_folder(folder, files, docs)
         self.refresh()
+        self.start_indexing()
+
+    # ---- search index ----
+
+    def start_indexing(self):
+        if not self._closing and not self.indexer.isRunning():
+            self.indexer.start(QThread.Priority.LowPriority)
+
+    def _on_index_finished(self):
+        # Files added while the indexer was finishing up are picked up by another pass.
+        if not self._closing and self.library.index_pending():
+            self.start_indexing()
+        self._on_index_progress()
+
+    def _on_index_progress(self):
+        if self.search.text().strip():
+            self.refresh()
+        elif self.details.row:
+            row = self.library.get(self.details.row["path"])
+            if row:
+                self.details.row.update(row)
+                self.details.show_row(self.details.row)
 
     def refresh(self):
         key = self.sidebar.currentItem().data(Qt.ItemDataRole.UserRole) if self.sidebar.currentItem() else ALL_MODELS
@@ -575,6 +641,8 @@ class MainWindow(QMainWindow):
         index = self.models._index_of.get(selected)
         if index is not None:
             self._items_view().setCurrentIndex(self.models.index(index, 0))
+            if self.details.row is not self.models.rows[index]:
+                self.details.show_row(self.models.rows[index])  # pick up fresh data, e.g. newly indexed info
         else:
             self.details.show_row(None)
             self.viewer.clear()
@@ -585,6 +653,8 @@ class MainWindow(QMainWindow):
             text += " · scanning…"
         if self.thumbs.pending_count():
             text += f" · rendering {self.thumbs.pending_count()} previews"
+        if self.indexer.isRunning() and self.indexer.total:
+            text += f" · indexing {self.indexer.done:,} of {self.indexer.total:,}"
         self.status_label.setText(text)
 
     # ---- selection & editing ----
@@ -745,12 +815,15 @@ class MainWindow(QMainWindow):
                 self.add_folder(url.toLocalFile())
 
     def closeEvent(self, event):
+        self._closing = True
+        self.indexer.stop()
         self.set_preview(False)
         QSettings().setValue("geometry", self.saveGeometry())
         QSettings().setValue("list_header", self.list.header().saveState())
         if self.scan_thread:
             self.scan_thread.wait(2000)
         self.thumbs.pool.waitForDone(3000)
+        self.indexer.wait(5000)
         self.viewer.shutdown()
         super().closeEvent(event)
 

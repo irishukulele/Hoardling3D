@@ -12,7 +12,7 @@ A desktop app to organize, browse, find and view your 3D printing files.
 - **Thumbnail grid** of every model, rendered in the background and cached, in small, medium or large (⌘2, ⌘3, ⌘4).
 - **List view** (⌘1), like Finder's: name, dimensions, size, kind, date modified and tags. Click a column header to sort.
 - **Full-screen preview**: click the dragon button or press Space. Use ← → to step through your models and Esc to leave.
-- **Search** by name, tags or folder. Filter by file type and sort by name, newest or largest.
+- **Search everything** about a model: its name, tags and folder, the title, designer, description and part names stored inside the file (3MF, STL, OBJ, STEP, PLY, glTF), notes and PDFs bundled inside 3MF projects, and the READMEs, text, HTML and PDF files in its folder or the folders above it. Filter by file type and sort by name, newest or largest.
 - **Interactive 3D viewer**: rotate, zoom and pan, with Iso, Front, Top and Side views.
 - **Details**: dimensions (mm), triangle count and file size.
 - **Tags and favorites** for your own organization.
@@ -42,6 +42,12 @@ python3 -m venv .venv
 
 This puts **Hoardling3D.app** in `~/Applications`, with the dragon icon. Open it from Finder, Spotlight or Launchpad, or drag it to the Dock. The app runs the code in this folder, so it picks up changes automatically. Run the command again only if you recreate `.venv` or upgrade Python.
 
+## Search index
+
+Indexing runs in the background after each scan, with progress in the status bar. The first time, everything but PDFs is searchable within seconds even for thousands of models; PDFs follow. After that only new or changed files are read again. Only the start of each model file is read, and long documents are capped (40 pages of a PDF, 1 MB of a text file).
+
+A document describes every model in its folder and the folders below it, which matches how Thingiverse and Printables downloads are laid out. Documents directly in a library folder only describe the models next to them. A model's documents are listed in the details panel; click one to open it.
+
 ## Where data lives
 
 Your model files are never modified. The app only reads them.
@@ -55,6 +61,7 @@ Your model files are never modified. The app only reads them.
 |---|---|
 | `hoardling/app.py` | Main window, grid, sidebar, details panel |
 | `hoardling/library.py` | SQLite catalog and folder scanning |
+| `hoardling/indexer.py` | Reads embedded metadata and documents into the search index |
 | `hoardling/loader.py` | Reads every format into a triangle mesh |
 | `hoardling/thumbnails.py` | Background thumbnail renderer and cache |
 | `hoardling/viewer.py` | Interactive 3D viewer (VTK/pyvista) |
