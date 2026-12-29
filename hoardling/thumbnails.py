@@ -5,6 +5,7 @@ QImage painting is safe off the main thread and needs no OpenGL context.
 """
 
 import hashlib
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,7 @@ THUMB_SIZE = 256
 MAX_FACES = 40_000
 GOLD = np.array([222, 168, 64], dtype=np.float64)
 SHADES = 64
+MAX_IN_MEMORY = 600  # decoded thumbnails kept in memory; the rest reload from the disk cache
 
 
 def _view_matrix(azimuth_deg=-35.0, elevation_deg=28.0):
@@ -114,7 +116,8 @@ class ThumbnailManager(QObject):
         self.pool.setMaxThreadCount(2)
         self._signals = _Signals()
         self._signals.done.connect(self._on_done)
-        self._pixmaps = {}
+        # Keyed by file version (path, mtime, size), so a file that changes on disk gets a new thumbnail.
+        self._pixmaps = OrderedDict()  # version -> QPixmap, least recently used first
         self._pending = set()
         self._failed = set()
         self._out_paths = {}
@@ -125,41 +128,56 @@ class ThumbnailManager(QObject):
 
     def pixmap(self, row):
         """The thumbnail if available; otherwise queues a render and returns None."""
-        path = row["path"]
-        if path in self._pixmaps:
-            return self._pixmaps[path]
+        path, version = row["path"], self._version(row)
+        if version in self._pixmaps:
+            self._pixmaps.move_to_end(version)
+            return self._pixmaps[version]
         cached = self._cache_path(row)
         if cached.exists():
-            self._pixmaps[path] = self._load(cached)
-            return self._pixmaps[path]
-        if path not in self._pending and path not in self._failed:
+            return self._remember(version, self._load(cached))
+        if path not in self._pending and version not in self._failed:
             self._pending.add(path)
-            self._out_paths[path] = cached
+            self._out_paths[path] = (version, cached)
             self.pool.start(_ThumbJob(path, cached, self._signals))
         return None
 
     def _load(self, file):
-        return QPixmap(str(file)).scaled(
-            self.icon_size, self.icon_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-        )
+        pm = QPixmap(str(file))
+        if pm.width() > self.icon_size:
+            pm = pm.scaled(
+                self.icon_size, self.icon_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+        return pm
 
-    def failed(self, path):
-        return path in self._failed
+    @staticmethod
+    def _version(row):
+        return (row["path"], row["mtime"], row["size"])
+
+    def _remember(self, version, pm):
+        self._pixmaps[version] = pm
+        self._pixmaps.move_to_end(version)
+        while len(self._pixmaps) > MAX_IN_MEMORY:
+            self._pixmaps.popitem(last=False)
+        return pm
+
+    def failed(self, row):
+        return self._version(row) in self._failed
 
     def pending_count(self):
         return len(self._pending)
 
     def invalidate(self, row):
-        self._pixmaps.pop(row["path"], None)
-        self._failed.discard(row["path"])
+        self._pixmaps.pop(self._version(row), None)
+        self._failed.discard(self._version(row))
         self._cache_path(row).unlink(missing_ok=True)
 
     def _on_done(self, path, ok, info):
         self._pending.discard(path)
         if ok:
-            self._pixmaps[path] = self._load(self._out_paths.pop(path))
+            version, cached = self._out_paths.pop(path)
+            self._remember(version, self._load(cached))
             self.ready.emit(path, info)
         else:
-            self._out_paths.pop(path, None)
-            self._failed.add(path)
+            version, _cached = self._out_paths.pop(path)
+            self._failed.add(version)
             self.ready.emit(path, None)

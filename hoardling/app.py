@@ -7,9 +7,34 @@ from pathlib import Path
 
 os.environ.setdefault("QT_API", "pyside6")
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QSettings, QSize, QStandardPaths, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QDateTime,
+    QItemSelectionModel,
+    QLocale,
+    QModelIndex,
+    QRectF,
+    QSettings,
+    QSize,
+    QStandardPaths,
+    Qt,
+    QTimer,
+    QUrl,
+)
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -27,6 +52,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QToolBar,
+    QTreeView,
     QVBoxLayout,
     QWidget,
 )
@@ -34,7 +60,7 @@ from PySide6.QtWidgets import (
 from hoardling import __version__
 from hoardling.library import SORTS, Library, ScanThread
 from hoardling.loader import mesh_stats
-from hoardling.thumbnails import ThumbnailManager
+from hoardling.thumbnails import THUMB_SIZE, ThumbnailManager
 from hoardling.viewer import ModelViewer
 
 APP_NAME = "Hoardling3D"
@@ -47,7 +73,13 @@ TYPE_FILTERS = {
     "Other": ["ply", "off", "glb", "gltf"],
 }
 ALL_MODELS, FAVORITES = "__all__", "__favorites__"
-ICON_SIZE = 160
+ICON_DIR = Path(__file__).parent / "resources"
+# Thumbnail edge length (points) for each grid size. Thumbnails are rendered at THUMB_SIZE pixels and scaled down.
+GRID_SIZES = {"small": 96, "medium": 160, "large": 256}
+VIEW_MODES = ["list", "small", "medium", "large"]
+LIST_ICON_SIZE = 28
+COLUMNS = ["Name", "Dimensions", "Size", "Kind", "Date Modified", "Tags"]
+NAME, DIMS, SIZE, KIND, MODIFIED, TAGS = range(len(COLUMNS))
 
 
 def human_size(n):
@@ -58,14 +90,51 @@ def human_size(n):
 
 
 def placeholder(text):
-    pm = QPixmap(ICON_SIZE, ICON_SIZE)
+    pm = QPixmap(THUMB_SIZE, THUMB_SIZE)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(QColor("#8a8a92"))
-    p.drawRoundedRect(8, 8, ICON_SIZE - 16, ICON_SIZE - 16, 12, 12)
+    p.drawRoundedRect(12, 12, THUMB_SIZE - 24, THUMB_SIZE - 24, 18, 18)
+    font = p.font()
+    font.setPixelSize(THUMB_SIZE // 9)
+    p.setFont(font)
     p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, text)
     p.end()
     return pm
+
+
+def toolbar_icon(draw):
+    """A crisp 20pt monochrome toolbar icon, drawn in the palette's text colour."""
+    pm = QPixmap(40, 40)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QApplication.palette().color(QPalette.ColorRole.WindowText))
+    draw(p)
+    p.end()
+    return QIcon(pm)
+
+
+def _draw_list(p):
+    for y in (4.5, 9, 13.5):
+        p.drawRoundedRect(QRectF(2, y, 3, 2.4), 0.8, 0.8)
+        p.drawRoundedRect(QRectF(7, y, 11, 2.4), 0.8, 0.8)
+
+
+def _draw_square(side):
+    def draw(p):
+        p.drawRoundedRect(QRectF((20 - side) / 2, (20 - side) / 2, side, side), 1.6, 1.6)
+
+    return draw
+
+
+def format_dims(row):
+    if row.get("dx") is None:
+        return "…"
+    return f"{row['dx']:.1f} × {row['dy']:.1f} × {row['dz']:.1f} mm"
 
 
 def reveal_in_file_manager(path):
@@ -77,33 +146,94 @@ def reveal_in_file_manager(path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
 
-class ModelGrid(QAbstractListModel):
+class ModelTable(QAbstractTableModel):
+    """The models being shown. The icon grid uses the Name column; the list view shows every column."""
+
+    SORT_KEYS = {
+        NAME: lambda r: r["name"].lower(),
+        DIMS: lambda r: -1 if r.get("dx") is None else r["dx"] * r["dy"] * r["dz"],
+        SIZE: lambda r: r["size"],
+        KIND: lambda r: r["ext"],
+        MODIFIED: lambda r: r["mtime"],
+        TAGS: lambda r: r["tags"].lower(),
+    }
+
     def __init__(self, thumbs, parent=None):
         super().__init__(parent)
         self.thumbs = thumbs
         self.rows = []
+        self._library_order = []  # rows as the library returned them (the Sort menu's order)
+        self._sort = (-1, Qt.SortOrder.AscendingOrder)  # list-view column sort; -1 = library order
         self._index_of = {}
-        self._loading = placeholder("Rendering…")
-        self._broken = placeholder("No preview")
+        self._loading = QIcon(placeholder("Rendering…"))
+        self._broken = QIcon(placeholder("No preview"))
 
     def set_rows(self, rows):
         self.beginResetModel()
-        self.rows = rows
-        self._index_of = {r["path"]: i for i, r in enumerate(rows)}
+        self._library_order = rows
+        self._apply_sort()
         self.endResetModel()
+
+    def _apply_sort(self):
+        column, order = self._sort
+        if column < 0:
+            self.rows = list(self._library_order)
+        else:
+            self.rows = sorted(
+                self._library_order, key=self.SORT_KEYS[column], reverse=order == Qt.SortOrder.DescendingOrder
+            )
+        self._index_of = {r["path"]: i for i, r in enumerate(self.rows)}
+
+    def sort(self, column, order=Qt.SortOrder.AscendingOrder):
+        """Called by the list view's header. Keeps the selection on the same models."""
+        self._sort = (column, order)
+        self.layoutAboutToBeChanged.emit()
+        old = self.persistentIndexList()
+        paths = [self.rows[i.row()]["path"] for i in old]
+        self._apply_sort()
+        self.changePersistentIndexList(old, [self.index(self._index_of[p], i.column()) for p, i in zip(paths, old)])
+        self.layoutChanged.emit()
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
 
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(COLUMNS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal:
+            if role == Qt.ItemDataRole.DisplayRole:
+                return COLUMNS[section]
+            if role == Qt.ItemDataRole.TextAlignmentRole and section == SIZE:
+                return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        return None
+
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         row = self.rows[index.row()]
+        column = index.column()
         if role == Qt.ItemDataRole.DisplayRole:
-            return row["name"]
-        if role == Qt.ItemDataRole.DecorationRole:
+            if column == NAME:
+                return row["name"]
+            if column == DIMS:
+                return format_dims(row)
+            if column == SIZE:
+                return human_size(row["size"])
+            if column == KIND:
+                return row["ext"].upper()
+            if column == MODIFIED:
+                return QLocale().toString(
+                    QDateTime.fromSecsSinceEpoch(int(row["mtime"])), QLocale.FormatType.ShortFormat
+                )
+            if column == TAGS:
+                return row["tags"]
+        if role == Qt.ItemDataRole.DecorationRole and column == NAME:
+            # An icon, not a pixmap: views draw a pixmap at its own size but scale an icon to their icon size.
             pm = self.thumbs.pixmap(row)
             if pm is not None:
-                return pm
-            return self._broken if self.thumbs.failed(row["path"]) else self._loading
+                return QIcon(pm)
+            return self._broken if self.thumbs.failed(row) else self._loading
+        if role == Qt.ItemDataRole.TextAlignmentRole and column == SIZE:
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if role == Qt.ItemDataRole.ToolTipRole:
             return f"{row['name']}.{row['ext']}\n{row['path']}"
         if role == Qt.ItemDataRole.UserRole:
@@ -114,8 +244,7 @@ class ModelGrid(QAbstractListModel):
         i = self._index_of.get(path)
         if i is not None:
             self.rows[i].update(fields)
-            idx = self.index(i)
-            self.dataChanged.emit(idx, idx)
+            self.dataChanged.emit(self.index(i, 0), self.index(i, len(COLUMNS) - 1))
 
     def row_at(self, index):
         return self.rows[index.row()] if index.isValid() else None
@@ -170,12 +299,8 @@ class DetailsPanel(QWidget):
         self.name.setText(row["name"])
         self.kind.setText(row["ext"].upper())
         self.size.setText(human_size(row["size"]))
-        if row.get("dx") is not None:
-            self.dims.setText(f"{row['dx']:.1f} × {row['dy']:.1f} × {row['dz']:.1f} mm")
-            self.tris.setText(f"{row['tris']:,}")
-        else:
-            self.dims.setText("…")
-            self.tris.setText("…")
+        self.dims.setText(format_dims(row))
+        self.tris.setText("…" if row.get("tris") is None else f"{row['tris']:,}")
         self.folder.setText(str(Path(row["path"]).parent))
         self.tags.setText(row["tags"])
         self.favorite.blockSignals(True)
@@ -192,10 +317,12 @@ class MainWindow(QMainWindow):
         data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
         cache_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation))
         self.library = Library(data_dir / "library.sqlite3")
-        self.thumbs = ThumbnailManager(cache_dir / "thumbnails", ICON_SIZE, self)
+        self.thumbs = ThumbnailManager(cache_dir / "thumbnails", THUMB_SIZE, self)
         self.thumbs.ready.connect(self._on_thumbnail)
         self.scan_thread = None
         self._scan_queue = []
+        self.view_mode = "medium"
+        self._previewing = False
 
         self._build_toolbar()
         self._build_body()
@@ -212,6 +339,9 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(settings.value("geometry"))
         else:
             self.resize(1400, 860)
+        if settings.value("list_header"):
+            self.list.header().restoreState(settings.value("list_header"))
+        self.set_view_mode(settings.value("view_mode", "medium"))
 
         self._reload_sidebar()
         self.refresh()
@@ -233,6 +363,33 @@ class MainWindow(QMainWindow):
         tb.addAction(rescan)
         tb.addSeparator()
 
+        # View buttons: list, small / medium / large previews, full-screen preview.
+        tb.setIconSize(QSize(20, 20))
+        self.view_actions = {}
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        views = [
+            ("list", "List view", toolbar_icon(_draw_list)),
+            ("small", "Small previews", toolbar_icon(_draw_square(7))),
+            ("medium", "Medium previews", toolbar_icon(_draw_square(11))),
+            ("large", "Large previews", toolbar_icon(_draw_square(16))),
+        ]
+        for number, (mode, label, icon) in enumerate(views, start=1):
+            action = QAction(icon, label, self, checkable=True)
+            action.setShortcut(QKeySequence(f"Ctrl+{number}"))
+            action.setToolTip(f"{label}  ({action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)})")
+            action.triggered.connect(lambda _checked, m=mode: self.set_view_mode(m))
+            group.addAction(action)
+            tb.addAction(action)
+            self.view_actions[mode] = action
+
+        self.preview_action = QAction(QIcon(str(ICON_DIR / "icon.svg")), "Full-screen preview", self, checkable=True)
+        self.preview_action.setShortcut(QKeySequence(Qt.Key.Key_Space))
+        self.preview_action.setToolTip("Full-screen preview  (Space; Esc to leave, ← → for other models)")
+        self.preview_action.toggled.connect(self.set_preview)
+        tb.addAction(self.preview_action)
+        tb.addSeparator()
+
         self.search = QLineEdit(placeholderText="Search names, tags, folders…", clearButtonEnabled=True)
         self.search.setMinimumWidth(320)
         self.search.textChanged.connect(lambda: self.search_timer.start())
@@ -245,8 +402,19 @@ class MainWindow(QMainWindow):
 
         self.sort = QComboBox()
         self.sort.addItems(SORTS)
-        self.sort.currentTextChanged.connect(self.refresh)
+        self.sort.currentTextChanged.connect(self._on_sort_menu)
         tb.addWidget(self.sort)
+
+        # Shortcuts that only work in full-screen preview.
+        self.preview_shortcuts = [
+            QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=lambda: self.set_preview(False)),
+            QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=lambda: self._step(1)),
+            QShortcut(QKeySequence(Qt.Key.Key_Down), self, activated=lambda: self._step(1)),
+            QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=lambda: self._step(-1)),
+            QShortcut(QKeySequence(Qt.Key.Key_Up), self, activated=lambda: self._step(-1)),
+        ]
+        for shortcut in self.preview_shortcuts:
+            shortcut.setEnabled(False)
 
     def _build_body(self):
         self.sidebar = QListWidget()
@@ -255,26 +423,46 @@ class MainWindow(QMainWindow):
         self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
 
-        self.grid_model = ModelGrid(self.thumbs, self)
+        self.models = ModelTable(self.thumbs, self)
         self.grid = QListView()
-        self.grid.setModel(self.grid_model)
+        self.grid.setModel(self.models)
         self.grid.setViewMode(QListView.ViewMode.IconMode)
         self.grid.setResizeMode(QListView.ResizeMode.Adjust)
         self.grid.setMovement(QListView.Movement.Static)
         self.grid.setUniformItemSizes(True)
-        self.grid.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
-        self.grid.setGridSize(QSize(ICON_SIZE + 30, ICON_SIZE + 44))
         self.grid.setWordWrap(True)
         self.grid.setSpacing(6)
+
+        # Finder-style list. It shares the grid's selection, so switching views keeps the selected model.
+        self.list = QTreeView()
+        self.list.setModel(self.models)
+        self.list.setSelectionModel(self.grid.selectionModel())
+        self.list.setRootIsDecorated(False)
+        self.list.setItemsExpandable(False)
+        self.list.setUniformRowHeights(True)
+        self.list.setAlternatingRowColors(True)
+        self.list.setAllColumnsShowFocus(True)
+        self.list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.list.setIconSize(QSize(LIST_ICON_SIZE, LIST_ICON_SIZE))
+        header = self.list.header()
+        header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        header.setSortIndicatorClearable(True)
+        header.setStretchLastSection(True)
+        for column, width in [(NAME, 320), (DIMS, 190), (SIZE, 80), (KIND, 60), (MODIFIED, 150)]:
+            header.resizeSection(column, width)
+        self.list.setSortingEnabled(True)
+
+        for view in (self.grid, self.list):
+            view.doubleClicked.connect(self._open_current)
+            view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            view.customContextMenuRequested.connect(lambda pos, v=view: self._item_menu(v, pos))
         self.grid.selectionModel().currentChanged.connect(self._on_select)
-        self.grid.doubleClicked.connect(self._open_current)
-        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.grid.customContextMenuRequested.connect(self._grid_menu)
 
         self.empty = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.empty.setStyleSheet("font-size: 18px; color: #8a8a92; padding: 40px;")
         self.center = QStackedWidget()
         self.center.addWidget(self.grid)
+        self.center.addWidget(self.list)
         self.center.addWidget(self.empty)
 
         self.viewer = ModelViewer()
@@ -285,20 +473,20 @@ class MainWindow(QMainWindow):
         self.details.reveal.clicked.connect(lambda: self.details.row and reveal_in_file_manager(self.details.row["path"]))
         self.details.open.clicked.connect(self._open_current)
 
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.addWidget(self.viewer)
-        right.addWidget(self.details)
-        right.setStretchFactor(0, 3)
-        right.setStretchFactor(1, 1)
+        self.right_split = QSplitter(Qt.Orientation.Vertical)
+        self.right_split.addWidget(self.viewer)
+        self.right_split.addWidget(self.details)
+        self.right_split.setStretchFactor(0, 3)
+        self.right_split.setStretchFactor(1, 1)
 
-        main = QSplitter()
-        main.addWidget(self.sidebar)
-        main.addWidget(self.center)
-        main.addWidget(right)
-        main.setStretchFactor(1, 3)
-        main.setStretchFactor(2, 2)
-        main.setSizes([200, 700, 500])
-        self.setCentralWidget(main)
+        self.main_split = QSplitter()
+        self.main_split.addWidget(self.sidebar)
+        self.main_split.addWidget(self.center)
+        self.main_split.addWidget(self.right_split)
+        self.main_split.setStretchFactor(1, 3)
+        self.main_split.setStretchFactor(2, 2)
+        self.main_split.setSizes([200, 700, 500])
+        self.setCentralWidget(self.main_split)
 
     def _build_status(self):
         self.status_label = QLabel()
@@ -371,10 +559,10 @@ class MainWindow(QMainWindow):
             sort=self.sort.currentText(),
         )
         selected = self.details.row["path"] if self.details.row else None
-        self.grid_model.set_rows(rows)
+        self.models.set_rows(rows)
 
         if rows:
-            self.center.setCurrentWidget(self.grid)
+            self.center.setCurrentWidget(self._items_view())
         else:
             self.center.setCurrentWidget(self.empty)
             if not self.library.folders():
@@ -384,15 +572,15 @@ class MainWindow(QMainWindow):
             else:
                 self.empty.setText("🐉\n\nNothing in the hoard matches that.")
 
-        index = self.grid_model._index_of.get(selected)
+        index = self.models._index_of.get(selected)
         if index is not None:
-            self.grid.setCurrentIndex(self.grid_model.index(index))
+            self._items_view().setCurrentIndex(self.models.index(index, 0))
         else:
             self.details.show_row(None)
             self.viewer.clear()
 
     def _update_status(self):
-        text = f"{len(self.grid_model.rows):,} shown · {self.library.count():,} in the hoard"
+        text = f"{len(self.models.rows):,} shown · {self.library.count():,} in the hoard"
         if self.scan_thread and self.scan_thread.isRunning():
             text += " · scanning…"
         if self.thumbs.pending_count():
@@ -402,19 +590,84 @@ class MainWindow(QMainWindow):
     # ---- selection & editing ----
 
     def _on_select(self, current, _previous):
-        row = self.grid_model.row_at(current)
+        row = self.models.row_at(current)
+        same_model = row is not None and self.details.row is not None and row["path"] == self.details.row["path"]
         self.details.show_row(row)
-        if row:
+        if row and not same_model:
             self.viewer.show_model(row["path"])
+
+    # ---- views ----
+
+    def _items_view(self):
+        return self.list if self.view_mode == "list" else self.grid
+
+    def set_view_mode(self, mode):
+        if mode not in VIEW_MODES:
+            mode = "medium"
+        self.view_mode = mode
+        self.view_actions[mode].setChecked(True)
+        QSettings().setValue("view_mode", mode)
+        if mode != "list":
+            size = GRID_SIZES[mode]
+            self.grid.setIconSize(QSize(size, size))
+            self.grid.setGridSize(QSize(size + 30, size + 44))
+        if self.center.currentWidget() is not self.empty:
+            self.center.setCurrentWidget(self._items_view())
+        current = self.grid.selectionModel().currentIndex()
+        if current.isValid():
+            if mode == "list":  # select the whole row, not just the Name cell the grid selected
+                self.grid.selectionModel().select(
+                    current,
+                    QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows,
+                )
+            self._items_view().scrollTo(current)
+
+    def set_preview(self, on):
+        """Full-screen 3D preview: the viewer fills the screen; ← → step through the models."""
+        if on == self._previewing:
+            return
+        self._previewing = on
+        self.preview_action.setChecked(on)
+        if on:
+            if self.details.row is None and self.models.rows:
+                self._items_view().setCurrentIndex(self.models.index(0, 0))
+            self._state_before_preview = (self.windowState(), self.main_split.saveState(), self.right_split.saveState())
+            for widget in (self.sidebar, self.center, self.details, self.statusBar()):
+                widget.hide()
+            self.showFullScreen()
+            self.viewer.setFocus()
+        else:
+            window_state, main_state, right_state = self._state_before_preview
+            for widget in (self.sidebar, self.center, self.details, self.statusBar()):
+                widget.show()
+            self.setWindowState(window_state)
+            self.main_split.restoreState(main_state)
+            self.right_split.restoreState(right_state)
+            self._items_view().setFocus()
+        for shortcut in self.preview_shortcuts:
+            shortcut.setEnabled(on)
+
+    def _step(self, delta):
+        if not self.models.rows:
+            return
+        current = self.grid.selectionModel().currentIndex()
+        row = current.row() + delta if current.isValid() else 0
+        row = max(0, min(len(self.models.rows) - 1, row))
+        self._items_view().setCurrentIndex(self.models.index(row, 0))
+
+    def _on_sort_menu(self):
+        # Choosing from the Sort menu replaces any column sort picked in the list view.
+        self.list.header().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self.refresh()
 
     def _on_thumbnail(self, path, stats):
         if stats:
             self.library.update(path, **stats)
-            self.grid_model.refresh_path(path, **stats)
+            self.models.refresh_path(path, **stats)
             if self.details.row and self.details.row["path"] == path:
                 self.details.show_row(self.details.row)
         else:
-            self.grid_model.refresh_path(path)
+            self.models.refresh_path(path)
 
     def _on_mesh_loaded(self, path, verts, faces):
         if self.details.row and self.details.row["path"] == path and self.details.row.get("dx") is None:
@@ -427,13 +680,13 @@ class MainWindow(QMainWindow):
         tags = ", ".join(t.strip() for t in self.details.tags.text().split(",") if t.strip())
         if tags != row["tags"]:
             self.library.update(row["path"], tags=tags)
-            self.grid_model.refresh_path(row["path"], tags=tags)
+            self.models.refresh_path(row["path"], tags=tags)
 
     def _save_favorite(self, checked):
         row = self.details.row
         if row is not None:
             self.library.update(row["path"], favorite=int(checked))
-            self.grid_model.refresh_path(row["path"], favorite=int(checked))
+            self.models.refresh_path(row["path"], favorite=int(checked))
 
     def _open_current(self, *_):
         row = self.details.row
@@ -442,8 +695,8 @@ class MainWindow(QMainWindow):
 
     # ---- context menus ----
 
-    def _grid_menu(self, pos):
-        row = self.grid_model.row_at(self.grid.indexAt(pos))
+    def _item_menu(self, view, pos):
+        row = self.models.row_at(view.indexAt(pos))
         if row is None:
             return
         menu = QMenu(self)
@@ -451,18 +704,18 @@ class MainWindow(QMainWindow):
         menu.addAction(self.details.reveal.text(), lambda: reveal_in_file_manager(row["path"]))
         menu.addAction("Remove from favorites" if row["favorite"] else "★ Add to favorites", lambda: self._toggle_favorite(row))
         menu.addAction("Regenerate preview", lambda: self._regenerate(row))
-        menu.exec(self.grid.viewport().mapToGlobal(pos))
+        menu.exec(view.viewport().mapToGlobal(pos))
 
     def _toggle_favorite(self, row):
         value = 0 if row["favorite"] else 1
         self.library.update(row["path"], favorite=value)
-        self.grid_model.refresh_path(row["path"], favorite=value)
+        self.models.refresh_path(row["path"], favorite=value)
         if self.details.row is row:
             self.details.show_row(row)
 
     def _regenerate(self, row):
         self.thumbs.invalidate(row)
-        self.grid_model.refresh_path(row["path"])
+        self.models.refresh_path(row["path"])
 
     def _sidebar_menu(self, pos):
         item = self.sidebar.itemAt(pos)
@@ -492,7 +745,9 @@ class MainWindow(QMainWindow):
                 self.add_folder(url.toLocalFile())
 
     def closeEvent(self, event):
+        self.set_preview(False)
         QSettings().setValue("geometry", self.saveGeometry())
+        QSettings().setValue("list_header", self.list.header().saveState())
         if self.scan_thread:
             self.scan_thread.wait(2000)
         self.thumbs.pool.waitForDone(3000)
@@ -504,7 +759,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("Hoardling")
-    app.setWindowIcon(QIcon(str(Path(__file__).parent / "resources" / "icon.svg")))
+    app.setWindowIcon(QIcon(str(ICON_DIR / "icon.svg")))
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
