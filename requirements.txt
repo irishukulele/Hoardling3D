@@ -1,0 +1,10 @@
+PySide6>=6.6
+numpy
+trimesh
+networkx
+lxml
+pyvista
+pyvistaqt
+fast-simplification
+# STEP (.step/.stp) support
+cadquery-ocp
