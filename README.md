@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo-wordmark.png" alt="Hoardling3D" width="560"></p>
+
 # Hoardling3D 🐉
 
 *Every maker needs a Hoardling.*
