@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
@@ -50,6 +51,14 @@ CREATE INDEX IF NOT EXISTS model_docs_doc ON model_docs(doc_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS model_fts USING fts5(words, meta, tokenize = 'unicode61 remove_diacritics 2');
 CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
 
+-- Tags and favorites restored from the backup for models not in the library yet (e.g. on a drive
+-- that is not connected). Applied when those models are scanned again.
+CREATE TABLE IF NOT EXISTS pending_restore (
+    path TEXT PRIMARY KEY,
+    tags TEXT NOT NULL,
+    favorite INTEGER NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS models_deleted AFTER DELETE ON models BEGIN
     DELETE FROM model_fts WHERE rowid = old.id;
     DELETE FROM model_docs WHERE model_id = old.id;
@@ -59,6 +68,14 @@ CREATE TRIGGER IF NOT EXISTS docs_deleted AFTER DELETE ON docs BEGIN
     DELETE FROM model_docs WHERE doc_id = old.id;
 END;
 """
+
+BACKUP_NAME = "library-backup.sqlite3"
+USER_DATA_FIELDS = {"tags", "favorite"}
+
+
+class FolderUnavailable(Exception):
+    """A library folder that is missing, unreadable or empty, e.g. on a drive that is not connected."""
+
 
 # Columns added after the first release; added to older databases on open.
 MODEL_COLUMNS = {
@@ -77,6 +94,7 @@ class Library:
     def __init__(self, db_path):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.db_path = Path(db_path)
+        self.backup_path = self.db_path.with_name(BACKUP_NAME)
         self.conn = sqlite3.connect(str(db_path), timeout=30)
         self.conn.row_factory = sqlite3.Row
         # WAL lets the background indexer write while the window reads.
@@ -91,20 +109,90 @@ class Library:
     def folders(self):
         return [r["path"] for r in self.conn.execute("SELECT path FROM folders ORDER BY path")]
 
+    # ---- backup ----
+
+    def backup(self):
+        """Copy the whole database to the backup file. Called before each change to folders, tags or favorites,
+        so the backup is always the library as it was just before the latest change."""
+        tmp = self.backup_path.with_suffix(".tmp")
+        try:
+            dest = sqlite3.connect(str(tmp))
+            try:
+                self.conn.backup(dest)
+            finally:
+                dest.close()
+            os.replace(tmp, self.backup_path)
+        except (OSError, sqlite3.Error) as e:
+            print(f"Hoardling: could not back up the library: {e}")
+
+    def backup_summary(self):
+        """(when it was made, folders, tagged or favorite models) for the backup, or None if there is none."""
+        if not self.backup_path.exists():
+            return None
+        try:
+            src = sqlite3.connect(f"file:{self.backup_path.as_posix()}?mode=ro", uri=True)
+            try:
+                folders = src.execute("SELECT COUNT(*) FROM folders").fetchone()[0]
+                marked = src.execute("SELECT COUNT(*) FROM models WHERE tags != '' OR favorite = 1").fetchone()[0]
+            finally:
+                src.close()
+        except sqlite3.Error:
+            return None
+        return time.localtime(self.backup_path.stat().st_mtime), folders, marked
+
+    def restore_from_backup(self):
+        """Merge the backup's folders, tags and favorites into the library.
+
+        Models with tags or a favorite in the backup get those back; nothing else is cleared. Tags for
+        models not in the library right now are kept and applied when they are next scanned. The current
+        library is backed up first, so a restore can itself be undone by restoring again.
+        Returns (folders added, models updated, models waiting to be scanned)."""
+        src = sqlite3.connect(f"file:{self.backup_path.as_posix()}?mode=ro", uri=True)
+        try:
+            folders = [r[0] for r in src.execute("SELECT path FROM folders")]
+            marked = src.execute("SELECT path, tags, favorite FROM models WHERE tags != '' OR favorite = 1").fetchall()
+        finally:
+            src.close()
+        self.backup()
+        have = set(self.folders())
+        added = [f for f in folders if f not in have]
+        updated = waiting = 0
+        with self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO folders(path) VALUES (?)", [(f,) for f in added])
+            for path, tags, favorite in marked:
+                cur = self.conn.execute("UPDATE models SET tags = ?, favorite = ? WHERE path = ?", (tags, favorite, path))
+                if cur.rowcount:
+                    updated += 1
+                else:
+                    waiting += 1
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO pending_restore(path, tags, favorite) VALUES (?, ?, ?)", (path, tags, favorite)
+                    )
+        return added, updated, waiting
+
+    # ---- folders ----
+
     def add_folder(self, path):
+        self.backup()
         with self.conn:
             self.conn.execute("INSERT OR IGNORE INTO folders(path) VALUES (?)", (str(path),))
 
     def remove_folder(self, path):
+        self.backup()
         with self.conn:
             self.conn.execute("DELETE FROM folders WHERE path = ?", (path,))
             self.conn.execute("DELETE FROM models WHERE folder = ?", (path,))
             self.conn.execute("DELETE FROM docs WHERE folder = ?", (path,))
 
-    def sync_folder(self, folder, files, docs=()):
-        """Make the index for one folder match `files` and `docs` [(path, size, mtime)]. Keeps tags of unchanged paths."""
+    def sync_folder(self, folder, files, docs=(), unreadable=()):
+        """Make the index for one folder match `files` and `docs` [(path, size, mtime)]. Keeps tags of unchanged
+        paths. Entries under `unreadable` directories (ones the scan could not read) are left alone."""
         seen = {f[0] for f in files}
         existing = {r["path"]: r for r in self.conn.execute("SELECT path, size, mtime FROM models WHERE folder = ?", (folder,))}
+        keep = _under_any(unreadable)
+        gone = [p for p in existing if p not in seen and not keep(p)]
+        if gone:
+            self.backup()  # removing models drops their tags; keep a copy first
         with self.conn:
             for path, size, mtime in files:
                 old = existing.get(path)
@@ -119,13 +207,23 @@ class Library:
                         "UPDATE models SET size = ?, mtime = ?, dx = NULL, dy = NULL, dz = NULL, tris = NULL WHERE path = ?",
                         (size, mtime, path),
                     )
-            gone = [p for p in existing if p not in seen]
             self.conn.executemany("DELETE FROM models WHERE path = ?", [(p,) for p in gone])
-            self._sync_docs(folder, docs)
+            self._apply_pending_restore(folder)
+            self._sync_docs(folder, docs, keep)
             self._link_docs(folder)
         return len(seen - existing.keys()), len(gone)
 
-    def _sync_docs(self, folder, docs):
+    def _apply_pending_restore(self, folder):
+        self.conn.execute(
+            """UPDATE models SET
+                   tags = (SELECT tags FROM pending_restore p WHERE p.path = models.path),
+                   favorite = (SELECT favorite FROM pending_restore p WHERE p.path = models.path)
+               WHERE folder = ? AND path IN (SELECT path FROM pending_restore)""",
+            (folder,),
+        )
+        self.conn.execute("DELETE FROM pending_restore WHERE path IN (SELECT path FROM models)")
+
+    def _sync_docs(self, folder, docs, keep):
         seen = {d[0] for d in docs}
         existing = {r["path"]: r for r in self.conn.execute("SELECT path, size, mtime FROM docs WHERE folder = ?", (folder,))}
         for path, size, mtime in docs:
@@ -137,7 +235,7 @@ class Library:
                 )
             elif old["size"] != size or old["mtime"] != mtime:
                 self.conn.execute("UPDATE docs SET size = ?, mtime = ? WHERE path = ?", (size, mtime, path))
-        self.conn.executemany("DELETE FROM docs WHERE path = ?", [(p,) for p in existing if p not in seen])
+        self.conn.executemany("DELETE FROM docs WHERE path = ?", [(p,) for p in existing if p not in seen and not keep(p)])
 
     def _link_docs(self, folder):
         """Each model is described by the documents in its directory and the directories above it,
@@ -229,15 +327,41 @@ class Library:
         return self.conn.execute("SELECT COUNT(*) FROM models").fetchone()[0]
 
     def update(self, path, **fields):
+        if USER_DATA_FIELDS & fields.keys():
+            self.backup()
         cols = ", ".join(f"{k} = ?" for k in fields)
         with self.conn:
             self.conn.execute(f"UPDATE models SET {cols} WHERE path = ?", (*fields.values(), path))
 
 
+def _under_any(dirs):
+    """A test for whether a path is inside any of `dirs`."""
+    prefixes = tuple(os.path.join(d, "") for d in dirs)
+    return (lambda path: path.startswith(prefixes)) if prefixes else (lambda path: False)
+
+
+def folder_available(folder):
+    """True if the folder exists and has something in it. An empty folder is treated as unavailable,
+    because that is what a network share or drive mount point looks like when it is not connected."""
+    try:
+        with os.scandir(folder) as entries:
+            return any(True for _ in entries)
+    except OSError:
+        return False
+
+
 def scan_folder(folder):
-    """Model files and documents under folder, as two lists of (path, size, mtime). Skips hidden files and folders."""
-    models, docs = [], []
-    for root, dirs, files in os.walk(folder):
+    """Model files and documents under folder, as lists of (path, size, mtime), plus the directories that
+    could not be read. Skips hidden files and folders. Raises FolderUnavailable if the folder itself is
+    missing, unreadable or empty, or disappears during the scan."""
+    if not folder_available(folder):
+        raise FolderUnavailable(folder)
+    models, docs, unreadable = [], [], []
+
+    def on_error(error):
+        unreadable.append(error.filename)
+
+    for root, dirs, files in os.walk(folder, onerror=on_error):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for name in files:
             if name.startswith("."):
@@ -250,15 +374,19 @@ def scan_folder(folder):
             try:
                 st = os.stat(path)
             except OSError:
+                unreadable.append(root)  # don't treat the rest of this directory as deleted
                 continue
             target.append((path, st.st_size, st.st_mtime))
-    return models, docs
+    if not os.path.isdir(folder):
+        raise FolderUnavailable(folder)  # unplugged mid-scan
+    return models, docs, unreadable
 
 
 class ScanThread(QThread):
     """Walks folders off the main thread; the main thread writes results to the database."""
 
-    scanned = Signal(str, list, list)  # folder, models [(path, size, mtime)], docs [(path, size, mtime)]
+    scanned = Signal(str, list, list, list)  # folder, models, docs [(path, size, mtime)], unreadable dirs
+    unavailable = Signal(str)  # folder that is missing, unreadable or empty
 
     def __init__(self, folders, parent=None):
         super().__init__(parent)
@@ -266,4 +394,23 @@ class ScanThread(QThread):
 
     def run(self):
         for folder in self.folders:
-            self.scanned.emit(folder, *scan_folder(folder))
+            try:
+                result = scan_folder(folder)
+            except FolderUnavailable:
+                self.unavailable.emit(folder)
+            else:
+                self.scanned.emit(folder, *result)
+
+
+class AvailabilityThread(QThread):
+    """Checks which library folders are reachable, off the main thread: a dead network share can make
+    even a simple check hang for a long time."""
+
+    checked = Signal(dict)  # folder -> available
+
+    def __init__(self, folders, parent=None):
+        super().__init__(parent)
+        self.folders = list(folders)
+
+    def run(self):
+        self.checked.emit({folder: folder_available(folder) for folder in self.folders})

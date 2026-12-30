@@ -48,11 +48,21 @@ Indexing runs in the background after each scan, with progress in the status bar
 
 A document describes every model in its folder and the folders below it, which matches how Thingiverse and Printables downloads are laid out. Documents directly in a library folder only describe the models next to them. A model's documents are listed in the details panel; click one to open it.
 
+## Drives and network shares
+
+Library folders can be on external drives or network shares. If one isn't connected (or shows up empty, as an unmounted share does), Hoardling leaves its models and tags alone: the folder is marked "not connected" in the sidebar and its models are greyed out. When the drive is plugged back in, Hoardling notices within a few seconds and rescans it; network shares are checked every 15 seconds. Subfolders that can't be read during a scan keep their entries too, instead of being treated as deleted.
+
+## Backup
+
+Before every change to your folders, tags or favorites (and before a scan removes models), the library database is copied to `library-backup.sqlite3`, next to the library. So the backup is always your library as it was just before the latest change.
+
+**Library → Restore Tags and Favorites from Backup…** puts the backup's tags and favorites back and re-adds any folders you removed. It doesn't clear anything else, and it backs up the current library first, so restoring again undoes it. Tags for models that aren't in the library at that moment (say, on a drive that isn't connected) are kept and applied when those models are next scanned.
+
 ## Where data lives
 
 Your model files are never modified. The app only reads them.
 
-- Library database (folders, tags, favorites): `~/Library/Application Support/Hoardling/Hoardling3D/`
+- Library database (folders, tags, favorites, search index) and its backup: `~/Library/Application Support/Hoardling/Hoardling3D/`
 - Thumbnail cache: `~/Library/Caches/Hoardling/Hoardling3D/`
 
 ## Project layout

@@ -4,6 +4,7 @@ import html
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_API", "pyside6")
@@ -12,6 +13,7 @@ from PySide6.QtCore import (
     QAbstractTableModel,
     QThread,
     QDateTime,
+    QFileSystemWatcher,
     QItemSelectionModel,
     QLocale,
     QModelIndex,
@@ -50,6 +52,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -61,7 +64,7 @@ from PySide6.QtWidgets import (
 
 from hoardling import __version__
 from hoardling.indexer import IndexThread
-from hoardling.library import SORTS, Library, ScanThread
+from hoardling.library import SORTS, AvailabilityThread, Library, ScanThread
 from hoardling.loader import mesh_stats
 from hoardling.thumbnails import THUMB_SIZE, ThumbnailManager
 from hoardling.viewer import ModelViewer
@@ -83,6 +86,18 @@ VIEW_MODES = ["list", "small", "medium", "large"]
 LIST_ICON_SIZE = 28
 COLUMNS = ["Name", "Dimensions", "Size", "Kind", "Date Modified", "Tags"]
 NAME, DIMS, SIZE, KIND, MODIFIED, TAGS = range(len(COLUMNS))
+UNAVAILABLE_GREY = QColor("#9a9aa2")
+AVAILABILITY_CHECK_MS = 15_000  # how often to look for folders coming and going (network shares, drives)
+
+
+def mount_roots():
+    """Folders where removable drives and network shares appear when they connect."""
+    if sys.platform == "darwin":
+        return ["/Volumes"]
+    if sys.platform.startswith("linux"):
+        user = os.environ.get("USER", "")
+        return ["/media", f"/media/{user}", f"/run/media/{user}", "/mnt"]
+    return []  # Windows: drive letters are found by the periodic check
 
 
 def human_size(n):
@@ -168,6 +183,7 @@ class ModelTable(QAbstractTableModel):
         self._library_order = []  # rows as the library returned them (the Sort menu's order)
         self._sort = (-1, Qt.SortOrder.AscendingOrder)  # list-view column sort; -1 = library order
         self._index_of = {}
+        self.unavailable = set()  # library folders that are not connected; shared with the window
         self._loading = QIcon(placeholder("Rendering…"))
         self._broken = QIcon(placeholder("No preview"))
 
@@ -245,8 +261,11 @@ class ModelTable(QAbstractTableModel):
             return self._broken if self.thumbs.failed(row) else self._loading
         if role == Qt.ItemDataRole.TextAlignmentRole and column == SIZE:
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if role == Qt.ItemDataRole.ForegroundRole and row["folder"] in self.unavailable:
+            return UNAVAILABLE_GREY
         if role == Qt.ItemDataRole.ToolTipRole:
-            return f"{row['name']}.{row['ext']}\n{row['path']}"
+            note = "\nNot connected" if row["folder"] in self.unavailable else ""
+            return f"{row['name']}.{row['ext']}\n{row['path']}{note}"
         if role == Qt.ItemDataRole.UserRole:
             return row
         return None
@@ -264,10 +283,11 @@ class ModelTable(QAbstractTableModel):
 class DetailsPanel(QWidget):
     MAX_META_SHOWN = 400
 
-    def __init__(self, docs_for, parent=None):
+    def __init__(self, docs_for, unavailable, parent=None):
         super().__init__(parent)
         self.row = None
         self.docs_for = docs_for  # path -> document paths that describe the model
+        self.unavailable = unavailable  # library folders that are not connected
         self.name = QLabel(wordWrap=True)
         self.name.setStyleSheet("font-size: 16px; font-weight: 600;")
         self.kind, self.size, self.dims, self.tris = QLabel(), QLabel(), QLabel(), QLabel()
@@ -318,12 +338,15 @@ class DetailsPanel(QWidget):
             self.tags.clear()
             self.favorite.setChecked(False)
             return
+        connected = row["folder"] not in self.unavailable
+        self.reveal.setEnabled(connected)
+        self.open.setEnabled(connected)
         self.name.setText(row["name"])
         self.kind.setText(row["ext"].upper())
         self.size.setText(human_size(row["size"]))
         self.dims.setText(format_dims(row))
         self.tris.setText("…" if row.get("tris") is None else f"{row['tris']:,}")
-        self.folder.setText(str(Path(row["path"]).parent))
+        self.folder.setText(str(Path(row["path"]).parent) + ("" if connected else "  (not connected)"))
         docs = self.docs_for(row["path"])
         self.docs.setText(
             "<br>".join(
@@ -361,12 +384,15 @@ class MainWindow(QMainWindow):
         self.thumbs.ready.connect(self._on_thumbnail)
         self.scan_thread = None
         self._scan_queue = []
+        self.unavailable = set()  # library folders that are missing, e.g. on a drive that is not connected
+        self._availability_thread = None
         self.view_mode = "medium"
         self._previewing = False
 
         self._build_toolbar()
         self._build_body()
         self._build_status()
+        self._build_menus()
 
         self.search_timer = QTimer(self, singleShot=True, interval=200)
         self.search_timer.timeout.connect(self.refresh)
@@ -376,6 +402,15 @@ class MainWindow(QMainWindow):
         self.status_timer = QTimer(self, interval=500)
         self.status_timer.timeout.connect(self._update_status)
         self.status_timer.start()
+
+        # Notice drives and shares connecting and disconnecting, and rescan folders that come back.
+        self.mount_watcher = QFileSystemWatcher([p for p in mount_roots() if os.path.isdir(p)], self)
+        self.mount_settle_timer = QTimer(self, singleShot=True, interval=2000)  # give a new drive time to mount
+        self.mount_watcher.directoryChanged.connect(lambda *_: self.mount_settle_timer.start())
+        self.mount_settle_timer.timeout.connect(self.check_folders)
+        self.availability_timer = QTimer(self, interval=AVAILABILITY_CHECK_MS)
+        self.availability_timer.timeout.connect(self.check_folders)
+        self.availability_timer.start()
 
         settings = QSettings()
         if settings.value("geometry"):
@@ -468,6 +503,7 @@ class MainWindow(QMainWindow):
         self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
 
         self.models = ModelTable(self.thumbs, self)
+        self.models.unavailable = self.unavailable
         self.grid = QListView()
         self.grid.setModel(self.models)
         self.grid.setViewMode(QListView.ViewMode.IconMode)
@@ -511,7 +547,7 @@ class MainWindow(QMainWindow):
 
         self.viewer = ModelViewer()
         self.viewer.meshLoaded.connect(self._on_mesh_loaded)
-        self.details = DetailsPanel(self.library.docs_for)
+        self.details = DetailsPanel(self.library.docs_for, self.unavailable)
         self.details.tags.editingFinished.connect(self._save_tags)
         self.details.favorite.toggled.connect(self._save_favorite)
         self.details.reveal.clicked.connect(lambda: self.details.row and reveal_in_file_manager(self.details.row["path"]))
@@ -532,6 +568,18 @@ class MainWindow(QMainWindow):
         self.main_split.setSizes([200, 700, 500])
         self.setCentralWidget(self.main_split)
 
+    def _build_menus(self):
+        menu = self.menuBar().addMenu("Library")
+        add = menu.addAction("Add Folder…", self.choose_folder)
+        add.setShortcut(QKeySequence("Ctrl+O"))
+        menu.addAction("Rescan All Folders", self.rescan)
+        menu.addSeparator()
+        menu.addAction("Restore Tags and Favorites from Backup…", self.restore_backup)
+        menu.addAction(
+            "Show Backup in " + ("Finder" if sys.platform == "darwin" else "Folder"),
+            lambda: self.library.backup_path.exists() and reveal_in_file_manager(str(self.library.backup_path)),
+        )
+
     def _build_status(self):
         self.status_label = QLabel()
         self.statusBar().addWidget(self.status_label)
@@ -546,8 +594,16 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, key)
             self.sidebar.addItem(item)
         for folder in self.library.folders():
-            item = QListWidgetItem("📁 " + Path(folder).name)
+            name = Path(folder).name or folder
+            item = QListWidgetItem("📁 " + name)
             item.setToolTip(folder)
+            if folder in self.unavailable:
+                item.setText(f"📁 {name} — not connected")
+                item.setForeground(UNAVAILABLE_GREY)
+                item.setToolTip(
+                    f"{folder}\n\nNot connected, or empty. Its models stay in your library with their tags,\n"
+                    "and it is rescanned automatically when it is back."
+                )
             item.setData(Qt.ItemDataRole.UserRole, folder)
             self.sidebar.addItem(item)
         for i in range(self.sidebar.count()):
@@ -579,6 +635,7 @@ class MainWindow(QMainWindow):
         self.scan_thread = ScanThread(self._scan_queue, self)
         self._scan_queue = []
         self.scan_thread.scanned.connect(self._on_scanned)
+        self.scan_thread.unavailable.connect(self._on_unavailable)
         self.scan_thread.finished.connect(self._on_scan_finished)
         self.scan_thread.start()
 
@@ -587,12 +644,78 @@ class MainWindow(QMainWindow):
         if self._scan_queue:
             self.rescan(list(self._scan_queue))
 
-    def _on_scanned(self, folder, files, docs):
+    def _on_scanned(self, folder, files, docs, unreadable):
         if folder not in self.library.folders():
             return  # removed while scanning
-        self.library.sync_folder(folder, files, docs)
+        self.library.sync_folder(folder, files, docs, unreadable)
+        if folder in self.unavailable:
+            self.unavailable.discard(folder)
+            self._reload_sidebar()
         self.refresh()
         self.start_indexing()
+
+    def _on_unavailable(self, folder):
+        """The folder is missing, unreadable or empty: keep its models and tags, and show it as not connected."""
+        if folder in self.library.folders() and folder not in self.unavailable:
+            self.unavailable.add(folder)
+            self._reload_sidebar()
+            self.refresh()
+
+    def check_folders(self):
+        """Look, off the main thread, for library folders that have come back or gone away."""
+        if self._closing or (self._availability_thread and self._availability_thread.isRunning()):
+            return
+        self._availability_thread = AvailabilityThread(self.library.folders(), self)
+        self._availability_thread.checked.connect(self._on_availability)
+        self._availability_thread.start()
+
+    def _on_availability(self, result):
+        back = [f for f, ok in result.items() if ok and f in self.unavailable]
+        gone = [f for f, ok in result.items() if not ok and f not in self.unavailable]
+        for folder in gone:
+            self._on_unavailable(folder)
+        if back:
+            self.rescan(back)  # the scan marks them connected again
+
+    def restore_backup(self):
+        summary = self.library.backup_summary()
+        if summary is None:
+            QMessageBox.information(
+                self, "No backup yet", "A backup is made the first time you change a tag, a favorite or a folder."
+            )
+            return
+        when, folders, marked = summary
+        answer = QMessageBox.question(
+            self,
+            "Restore tags and favorites?",
+            f"The backup is from {time.strftime('%d %b %Y at %H:%M', when)}, just before the most recent change "
+            f"to your library. It has {marked:,} tagged or favorite models in {folders:,} folders.\n\n"
+            "Restoring puts those tags and favorites back, and re-adds any of its folders you have removed. "
+            "Nothing else is changed. Your library as it is now is backed up first, so you can undo this "
+            "by restoring again.",
+            QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok,
+            QMessageBox.StandardButton.Ok,
+        )
+        if answer != QMessageBox.StandardButton.Ok:
+            return
+        added, updated, waiting = self.library.restore_from_backup()
+        self._reload_sidebar()
+        if added:
+            self.rescan(added)
+        self.refresh()
+        if self.details.row:
+            fresh = self.library.get(self.details.row["path"])
+            if fresh:
+                self.details.show_row(fresh)
+        message = f"Restored tags and favorites on {updated:,} models."
+        if added:
+            message += f"\nRe-added {len(added)} folder(s) to the library."
+        if waiting:
+            message += (
+                f"\n{waiting:,} models are not in the library right now (for example, on a drive that is not "
+                "connected). Their tags will be put back when they are next scanned."
+            )
+        QMessageBox.information(self, "Restored", message)
 
     # ---- search index ----
 
@@ -655,6 +778,9 @@ class MainWindow(QMainWindow):
             text += f" · rendering {self.thumbs.pending_count()} previews"
         if self.indexer.isRunning() and self.indexer.total:
             text += f" · indexing {self.indexer.done:,} of {self.indexer.total:,}"
+        if self.unavailable:
+            n = len(self.unavailable)
+            text += f" · {n} folder{'s' if n > 1 else ''} not connected"
         self.status_label.setText(text)
 
     # ---- selection & editing ----
@@ -663,7 +789,9 @@ class MainWindow(QMainWindow):
         row = self.models.row_at(current)
         same_model = row is not None and self.details.row is not None and row["path"] == self.details.row["path"]
         self.details.show_row(row)
-        if row and not same_model:
+        if row and row["folder"] in self.unavailable:
+            self.viewer.clear()  # the file is on a drive that is not connected
+        elif row and not same_model:
             self.viewer.show_model(row["path"])
 
     # ---- views ----
@@ -816,6 +944,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._closing = True
+        self.availability_timer.stop()
+        self.mount_settle_timer.stop()
         self.indexer.stop()
         self.set_preview(False)
         QSettings().setValue("geometry", self.saveGeometry())
@@ -824,6 +954,9 @@ class MainWindow(QMainWindow):
             self.scan_thread.wait(2000)
         self.thumbs.pool.waitForDone(3000)
         self.indexer.wait(5000)
+        if self._availability_thread and not self._availability_thread.wait(2000):
+            self._availability_thread.terminate()  # stuck on a dead network share; don't hang on quit
+            self._availability_thread.wait()
         self.viewer.shutdown()
         super().closeEvent(event)
 
