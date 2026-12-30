@@ -1,12 +1,15 @@
-PySide6>=6.6
-numpy
-trimesh
-networkx
-lxml
-pyvista
-pyvistaqt
-fast-simplification
+# Exact versions, so a new (or hijacked) release of a package never reaches users without a review.
+# To upgrade: change a version here, run setup again, run tests/test_smoke.py, and commit.
+# Dependabot opens a pull request here when one of these has a known security problem.
+PySide6==6.12.1
+numpy==2.4.6
+trimesh==5.2.6
+networkx==3.6.1
+lxml==6.2.1
+pyvista==0.49.3
+pyvistaqt==0.14.2
+fast-simplification==0.2.0
 # Text from PDFs, for search
-pypdfium2
+pypdfium2==5.16.1
 # STEP (.step/.stp) support
-cadquery-ocp
+cadquery-ocp==8.0.1.2.0
