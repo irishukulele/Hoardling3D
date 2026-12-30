@@ -9,7 +9,8 @@ folder and its data in Qt's separate test location (so your real library, tags a
 never touched, on any platform), and prints ALL OK when every check passes. A failed check stops with an AssertionError naming it. The 3D viewer is replaced
 by a stand-in, because an offscreen window has no OpenGL.
 
-Covered: view modes and list sorting, full-screen preview, menus and hover text, the sidebar logo, searching
+Covered: view modes and list sorting, full-screen preview, menus and hover text, the Support menu and
+bug report window, the sidebar logo, searching
 names and READMEs, tags, and a library folder on a "drive" that is unplugged and plugged back in.
 """
 
@@ -17,13 +18,15 @@ import os
 import shutil
 import sys
 import tempfile
+from urllib.parse import unquote_plus
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import trimesh  # noqa: E402
-from PySide6.QtCore import QEventLoop, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import QEventLoop, QMimeData, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 import hoardling.app as app_module  # noqa: E402
@@ -159,11 +162,47 @@ def run(root):
 
     # Menu bar and hover text.
     assert [a.text() for a in w.menuBar().actions()] == ["&File", "&Edit", "&View", "&Support", "&Help"]
+    print("menus: ok")
+
+    # Support menu: report window, source code, separator, coffee. Links open in the browser.
+    feedback = app_module.feedback
     opened = []
-    app_module.QDesktopServices.openUrl = lambda url: opened.append(url.toString())
+    feedback.QDesktopServices.openUrl = lambda url: opened.append(unquote_plus(url.toString()))
+    support = w.menuBar().actions()[3].menu().actions()
+    assert [a.text() for a in support] == [
+        "&Report a Bug or Request a Feature…", "Get the &Source Code on GitHub", "", feedback.COFFEE_TEXT
+    ], [a.text() for a in support]
+    assert support[2].isSeparator()
     w.coffee_button.click()
-    w.menuBar().actions()[3].menu().actions()[0].trigger()
-    assert opened == [app_module.COFFEE_URL] * 2, opened
+    support[3].trigger()
+    support[1].trigger()
+    assert opened == [feedback.COFFEE_URL, feedback.COFFEE_URL, feedback.REPO_URL], opened
+
+    dialog = feedback.FeedbackDialog(w)
+    assert not dialog.submit.isEnabled(), "a report needs a title"
+    dialog.kind.setCurrentText("Feature request")
+    dialog.title.setText("Sort by print time")
+    dialog.description.setPlainText("Show estimated print time & sort by it.")
+    shot = QImage(320, 200, QImage.Format.Format_RGB32)
+    shot.fill(Qt.GlobalColor.red)
+    mime = QMimeData()
+    mime.setImageData(shot)
+    dialog.description.insertFromMimeData(mime)  # pasting a picture into the description attaches it
+    assert dialog.screenshot is not None and dialog.remove_button.isEnabled()
+    assert dialog.description.toPlainText() == "Show estimated print time & sort by it."
+    opened.clear()
+    dialog.send()
+    url = opened[0]
+    assert url.startswith(feedback.NEW_ISSUE_URL + "?"), url
+    for part in ["title=[Feature] Sort by print time", "labels=enhancement", "print time & sort", "Screenshot", "Hoardling3D "]:
+        assert part in url, (part, url)
+    assert QApplication.clipboard().image().size() == shot.size(), "screenshot not put on the clipboard"
+    dialog.set_screenshot(None)
+    dialog.include_system.setChecked(False)
+    dialog.kind.setCurrentText("Bug report")
+    url = unquote_plus(dialog.url())
+    assert "labels=bug" in url and "Screenshot" not in url and "Python" not in url, url
+    print("support menu and reports: ok")
     plain = next(i for i, r in enumerate(w.models.rows) if r["name"] == "plain_clip")  # no title inside
     tip = lambda: w.models.data(w.models.index(plain, 0), Qt.ItemDataRole.ToolTipRole)  # noqa: E731
     assert "\n" not in tip()
@@ -172,7 +211,7 @@ def run(root):
     w.full_path_action.trigger()
     w._show_shortcuts()
     w._show_about()
-    print("menus and hover: ok")
+    print("hover: ok")
 
     # Sidebar logo: − folds it to a slim row, + brings it back, and the choice is remembered.
     logo = w.logo

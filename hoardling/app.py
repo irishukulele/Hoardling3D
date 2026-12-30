@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from hoardling import __version__, desktop
+from hoardling import __version__, desktop, feedback
 from hoardling.indexer import IndexThread
 from hoardling.library import SORTS, AvailabilityThread, Library, ScanThread
 from hoardling.loader import mesh_stats
@@ -88,11 +88,6 @@ TYPE_FILTERS = {
 }
 ALL_MODELS, FAVORITES = "__all__", "__favorites__"
 ICON_DIR = Path(__file__).parent / "resources"
-
-# "Buy Me a Coffee" (toolbar button and Support menu) opens this Venmo profile in the browser.
-VENMO_USERNAME = "irishukulele"
-COFFEE_URL = f"https://venmo.com/u/{VENMO_USERNAME}"
-COFFEE_TEXT = "☕ Buy Me a Coffee"
 # Thumbnail edge length (points) for each grid size. Thumbnails are rendered at THUMB_SIZE pixels and scaled down.
 GRID_SIZES = {"small": 96, "medium": 160, "large": 256}
 VIEW_MODES = ["list", "small", "medium", "large"]
@@ -746,9 +741,9 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(lambda: self.search_timer.start())
         tb.addWidget(self.search)
 
-        self.coffee_action = QAction(COFFEE_TEXT, self)
+        self.coffee_action = QAction(feedback.COFFEE_TEXT, self)
         self.coffee_action.setToolTip("Enjoying Hoardling3D? Buy the maker a coffee on Venmo")
-        self.coffee_action.triggered.connect(self.buy_coffee)
+        self.coffee_action.triggered.connect(feedback.buy_coffee)
         self.coffee_button = QToolButton()
         self.coffee_button.setDefaultAction(self.coffee_action)
         self.coffee_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -936,6 +931,9 @@ class MainWindow(QMainWindow):
 
         # Support
         support_menu = bar.addMenu("&Support")
+        action(support_menu, "&Report a Bug or Request a Feature…", self.report_issue)
+        action(support_menu, "Get the &Source Code on GitHub", feedback.open_source_page)
+        support_menu.addSeparator()
         support_menu.addAction(self.coffee_action)
 
         # Help
@@ -960,8 +958,8 @@ class MainWindow(QMainWindow):
         items[combo.currentText()].setChecked(True)
         combo.currentTextChanged.connect(lambda t: items[t].setChecked(True))
 
-    def buy_coffee(self):
-        QDesktopServices.openUrl(QUrl(COFFEE_URL))
+    def report_issue(self):
+        feedback.FeedbackDialog(self).exec()
 
     def _set_use_titles(self, on):
         """Name models by the title inside the file (e.g. "14_Hose_Barb_Coupler") or by file name."""

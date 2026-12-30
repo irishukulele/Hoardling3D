@@ -1,5 +1,7 @@
 <p align="center"><img src="assets/logo-wordmark.png" alt="Hoardling3D" width="560"></p>
 
+<p align="center"><a href="https://venmo.com/u/irishukulele"><img src="https://img.shields.io/badge/%E2%98%95%20Buy%20me%20a%20coffee-Venmo-008CFF?style=for-the-badge&logo=venmo&logoColor=white" alt="Buy me a coffee on Venmo"></a></p>
+
 # Hoardling3D 🐉
 
 *Every maker needs a Hoardling.*
@@ -18,6 +20,7 @@ A desktop app to organize, browse, find and view your 3D printing files.
 - **Details**: dimensions (mm), triangle count and file size.
 - **Tags and favorites** for your own organization. A model's tags show as chips in the details panel: type a tag and press Enter or **Add Tag** (commas add several at once), click × to remove one, or click a tag to search for it. Tags you've used before are suggested as you type.
 - **Menu bar** (File, Edit, View, Help) inside the window, with keyboard shortcuts for everything (Help → Keyboard Shortcuts, or F1). **View → Show Full Path on Hover** adds each file's full path to its tooltip.
+- **Support menu**: **Report a Bug or Request a Feature…** opens a short form (with room for a pasted or dragged-in screenshot) and then GitHub's New issue page with your report filled in; the screenshot is put on the clipboard so you can paste it into the page. Also a link to this project's source code, and **☕ Buy Me a Coffee** (also on the toolbar) if Hoardling3D saves you some time.
 - **Open in your slicer** (or the default app) and **Show in Finder** (Explorer on Windows).
 
 Supported formats: STL, 3MF, OBJ, STEP/STP, PLY, OFF, GLB/GLTF.
@@ -106,6 +109,7 @@ Your model files are never modified. The app only reads them.
 | `hoardling/thumbnails.py` | Background thumbnail renderer and cache |
 | `hoardling/viewer.py` | Interactive 3D viewer (VTK/pyvista) |
 | `hoardling/desktop.py` | Everything that differs between Mac, Windows and Linux: file browser, drives, taskbar identity |
+| `hoardling/feedback.py` | The Support menu: bug and feature report window, source code and coffee links |
 | `hoardling/resources/` | App icon (`icon.png`; `icon.ico` for Windows), made by `tools/make_icons.py` |
 | `setup.sh`, `run.sh` | Mac and Linux: set up, start |
 | `setup.bat`, `run.bat` | Windows: set up, start |
