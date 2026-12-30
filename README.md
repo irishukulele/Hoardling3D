@@ -15,7 +15,8 @@ A desktop app to organize, browse, find and view your 3D printing files.
 - **Search everything** about a model: its name, tags and folder, the title, designer, description and part names stored inside the file (3MF, STL, OBJ, STEP, PLY, glTF), notes and PDFs bundled inside 3MF projects, and the READMEs, text, HTML and PDF files in its folder or the folders above it. Filter by file type and sort by name, newest or largest.
 - **Interactive 3D viewer**: rotate, zoom and pan, with Iso, Front, Top and Side views.
 - **Details**: dimensions (mm), triangle count and file size.
-- **Tags and favorites** for your own organization.
+- **Tags and favorites** for your own organization. A model's tags show as chips in the details panel: type a tag and press Enter or **Add Tag** (commas add several at once), click × to remove one, or click a tag to search for it. Tags you've used before are suggested as you type.
+- **Menu bar** (File, Edit, View, Help) inside the window, with keyboard shortcuts for everything (Help → Keyboard Shortcuts, or F1). **View → Show Full Path on Hover** adds each file's full path to its tooltip.
 - **Open in your slicer** (or the default app) and **Show in Finder**.
 
 Supported formats: STL, 3MF, OBJ, STEP/STP, PLY, OFF, GLB/GLTF.
@@ -33,6 +34,8 @@ python3 -m venv .venv
 ```bash
 ./run.sh
 ```
+
+On a Mac, `run.sh` starts the app through a development copy of the app bundle in `build/` (made automatically the first time), so the menu bar and Dock show Hoardling3D and its icon rather than Python.
 
 ### As a Mac app
 

@@ -7,11 +7,15 @@ macOS shows it as "Hoardling3D" with the dragon icon, not as "Python".
 
 Usage:
     .venv/bin/python tools/make_app.py [destination folder]   (default: ~/Applications)
+    .venv/bin/python tools/make_app.py build --dev            (the copy run.sh uses; see run.sh)
 
 Re-run it after recreating .venv or upgrading Python.
 """
 
 import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # render the icon without opening a window or a Dock icon
+
 import plistlib
 import shutil
 import subprocess
@@ -73,7 +77,9 @@ exec "$HERE/python" -m hoardling "$@"
 """
 
 
-def build(dest_dir):
+def build(dest_dir, dev=False):
+    """dev: the copy run.sh launches from build/. It gets its own bundle id and is not registered with
+    Launch Services, so Finder and Spotlight keep opening the installed app."""
     if not VENV.exists():
         sys.exit("No .venv found. Set up the project first (see README).")
     gui_python, home, version = find_gui_python()
@@ -106,7 +112,7 @@ def build(dest_dir):
             {
                 "CFBundleName": APP_NAME,
                 "CFBundleDisplayName": APP_NAME,
-                "CFBundleIdentifier": BUNDLE_ID,
+                "CFBundleIdentifier": BUNDLE_ID + (".dev" if dev else ""),
                 "CFBundleExecutable": APP_NAME,
                 "CFBundleIconFile": APP_NAME,
                 "CFBundlePackageType": "APPL",
@@ -121,8 +127,10 @@ def build(dest_dir):
 
     # Ad-hoc sign the bundle so macOS accepts the copied interpreter as part of it.
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True, capture_output=True)
-    # Tell Finder and the Dock to pick up the new icon.
     subprocess.run(["touch", str(app)])
+    if dev:
+        return app
+    # Tell Finder and the Dock to pick up the new icon.
     subprocess.run(
         ["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-f", str(app)],
         capture_output=True,
@@ -139,6 +147,7 @@ def _version():
 
 if __name__ == "__main__":
     qt = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
-    dest = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else Path.home() / "Applications"
+    args = [a for a in sys.argv[1:] if a != "--dev"]
+    dest = Path(args[0]).expanduser() if args else Path.home() / "Applications"
     dest.mkdir(parents=True, exist_ok=True)
-    print(f"Built {build(dest)}")
+    print(f"Built {build(dest, dev='--dev' in sys.argv)}")

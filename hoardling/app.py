@@ -17,13 +17,17 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QLocale,
     QModelIndex,
+    QPoint,
+    QRect,
     QRectF,
     QSettings,
     QSize,
     QStandardPaths,
+    QStringListModel,
     Qt,
     QTimer,
     QUrl,
+    Signal,
 )
 from PySide6.QtGui import (
     QAction,
@@ -42,10 +46,13 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QListView,
     QListWidget,
@@ -57,6 +64,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QToolBar,
+    QToolButton,
     QTreeView,
     QVBoxLayout,
     QWidget,
@@ -184,6 +192,7 @@ class ModelTable(QAbstractTableModel):
         self._sort = (-1, Qt.SortOrder.AscendingOrder)  # list-view column sort; -1 = library order
         self._index_of = {}
         self.unavailable = set()  # library folders that are not connected; shared with the window
+        self.show_full_path = False  # tooltips show the full path (View > Show Full Path on Hover)
         self._loading = QIcon(placeholder("Rendering…"))
         self._broken = QIcon(placeholder("No preview"))
 
@@ -264,8 +273,12 @@ class ModelTable(QAbstractTableModel):
         if role == Qt.ItemDataRole.ForegroundRole and row["folder"] in self.unavailable:
             return UNAVAILABLE_GREY
         if role == Qt.ItemDataRole.ToolTipRole:
-            note = "\nNot connected" if row["folder"] in self.unavailable else ""
-            return f"{row['name']}.{row['ext']}\n{row['path']}{note}"
+            tip = f"{row['name']}.{row['ext']}"
+            if self.show_full_path:
+                tip += f"\n{row['path']}"
+            if row["folder"] in self.unavailable:
+                tip += "\nNot connected"
+            return tip
         if role == Qt.ItemDataRole.UserRole:
             return row
         return None
@@ -278,6 +291,178 @@ class ModelTable(QAbstractTableModel):
 
     def row_at(self, index):
         return self.rows[index.row()] if index.isValid() else None
+
+
+def split_tags(text):
+    """Tags from comma-separated text, trimmed, without empties or case-insensitive repeats."""
+    seen, tags = set(), []
+    for tag in (t.strip() for t in text.split(",")):
+        if tag and tag.lower() not in seen:
+            seen.add(tag.lower())
+            tags.append(tag)
+    return tags
+
+
+class FlowLayout(QLayout):
+    """Lays widgets out left to right, wrapping onto new lines, like words in a paragraph."""
+
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self._items = []
+        self._spacing = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._arrange(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, rect):
+        height_before = self.minimumSize().height()
+        super().setGeometry(rect)
+        self._arrange(rect, move=True)
+        if self.minimumSize().height() != height_before:
+            self.invalidate()  # the wrap changed with the width: ask the parent for a new height
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        # As tall as the wrapped lines need at the current width, so parent layouts make room for them.
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.sizeHint())
+        width = max(self.geometry().width(), size.width())
+        return QSize(size.width(), self._arrange(QRect(0, 0, width, 0), move=False))
+
+    def _arrange(self, rect, move):
+        x, y, line_height = rect.x(), rect.y(), 0
+        for item in self._items:
+            hint = item.sizeHint()
+            if x + hint.width() > rect.right() + 1 and line_height:
+                x, y = rect.x(), y + line_height + self._spacing
+                line_height = 0
+            if move:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self._spacing
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y()
+
+
+class TagChip(QFrame):
+    """One tag as a rounded pill: click the name to search for it, click × to remove it."""
+
+    clicked = Signal(str)
+    removed = Signal(str)
+    HEIGHT = 24
+
+    def __init__(self, tag, parent=None):
+        super().__init__(parent)
+        self.tag = tag
+        self.setObjectName("chip")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFixedHeight(self.HEIGHT)
+        self.setStyleSheet(
+            f"#chip {{ background: rgba(66, 120, 220, 0.16); border-radius: {self.HEIGHT // 2}px; }}"
+            "#chip:hover { background: rgba(66, 120, 220, 0.26); }"
+        )
+        name = QLabel(f'<a href="search" style="text-decoration: none; color: palette(text);">{html.escape(tag)}</a>')
+        name.setToolTip(f"Search for “{tag}”")
+        name.linkActivated.connect(lambda _: self.clicked.emit(tag))
+        remove = QLabel('<a href="remove" style="text-decoration: none; color: #7a7a85; font-weight: 600;">×</a>')
+        remove.setToolTip(f"Remove the tag “{tag}”")
+        remove.linkActivated.connect(lambda _: self.removed.emit(tag))
+        for label in (name, remove):
+            label.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 0, 8, 0)
+        layout.setSpacing(6)
+        layout.addWidget(name)
+        layout.addWidget(remove)
+
+
+class TagEditor(QWidget):
+    """The selected model's tags as chips, with a field and an Add Tag button for new ones."""
+
+    tagsChanged = Signal(str)  # comma-separated, as stored
+    tagClicked = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._tags = []
+        self.chips = QWidget()
+        self.flow = FlowLayout(self.chips)
+        self.empty = QLabel("No tags yet")
+        self.empty.setStyleSheet("color: #8a8a92;")
+        self.input = QLineEdit(placeholderText="New tag, e.g. PETG")
+        self.input.setToolTip("Type a tag and press Enter. Separate several with commas.")
+        self.input.returnPressed.connect(self.add_from_input)
+        self.add_button = QPushButton("Add Tag")
+        self.add_button.clicked.connect(self.add_from_input)
+        self.add_button.setEnabled(False)
+        self.input.textChanged.connect(lambda text: self.add_button.setEnabled(bool(split_tags(text))))
+        self.completions = QStringListModel(self)
+        completer = QCompleter(self.completions, self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.input.setCompleter(completer)
+
+        entry = QHBoxLayout()
+        entry.setContentsMargins(0, 0, 0, 0)
+        entry.addWidget(self.input, 1)
+        entry.addWidget(self.add_button)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.empty)
+        layout.addWidget(self.chips)
+        layout.addLayout(entry)
+
+    def set_tags(self, text):
+        self._tags = split_tags(text)
+        while self.flow.count():
+            self.flow.takeAt(0).widget().deleteLater()
+        for tag in self._tags:
+            chip = TagChip(tag)
+            chip.clicked.connect(self.tagClicked)
+            chip.removed.connect(self.remove)
+            self.flow.addWidget(chip)
+        self.empty.setVisible(not self._tags)
+        self.chips.setVisible(bool(self._tags))
+        self.chips.updateGeometry()
+
+    def set_completions(self, tags):
+        self.completions.setStringList(tags)
+
+    def add_from_input(self):
+        have = {t.lower() for t in self._tags}
+        new = [t for t in split_tags(self.input.text()) if t.lower() not in have]
+        self.input.clear()
+        if new:
+            self._changed(self._tags + new)
+
+    def remove(self, tag):
+        self._changed([t for t in self._tags if t != tag])
+
+    def _changed(self, tags):
+        text = ", ".join(tags)
+        self.set_tags(text)
+        self.tagsChanged.emit(text)
 
 
 class DetailsPanel(QWidget):
@@ -299,7 +484,7 @@ class DetailsPanel(QWidget):
         self.meta = QLabel(wordWrap=True)
         self.meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.meta.setStyleSheet("color: #6b6b75;")
-        self.tags = QLineEdit(placeholderText="e.g. dragon, gift, PETG")
+        self.tags = TagEditor()
         self.favorite = QCheckBox("★ Favorite")
         self.reveal = QPushButton("Show in Finder" if sys.platform == "darwin" else "Show in folder")
         self.open = QPushButton("Open in slicer / default app")
@@ -335,7 +520,8 @@ class DetailsPanel(QWidget):
             self.name.setText("No model selected")
             for w in (self.kind, self.size, self.dims, self.tris, self.folder, self.docs, self.meta):
                 w.setText("—")
-            self.tags.clear()
+            self.tags.set_tags("")
+            self.tags.input.clear()
             self.favorite.setChecked(False)
             return
         connected = row["folder"] not in self.unavailable
@@ -360,8 +546,9 @@ class DetailsPanel(QWidget):
             meta = meta[: self.MAX_META_SHOWN].rsplit(" ", 1)[0] + " …"
         self.meta.setText(meta or "—")
         same_model = previous is not None and previous["path"] == row["path"]
-        if not (same_model and self.tags.hasFocus()):  # don't overwrite tags being typed
-            self.tags.setText(row["tags"])
+        self.tags.set_tags(row["tags"])
+        if not same_model:
+            self.tags.input.clear()  # a half-typed tag belongs to the model it was typed for
         self.favorite.blockSignals(True)
         self.favorite.setChecked(bool(row["favorite"]))
         self.favorite.blockSignals(False)
@@ -448,10 +635,10 @@ class MainWindow(QMainWindow):
         group = QActionGroup(self)
         group.setExclusive(True)
         views = [
-            ("list", "List view", toolbar_icon(_draw_list)),
-            ("small", "Small previews", toolbar_icon(_draw_square(7))),
-            ("medium", "Medium previews", toolbar_icon(_draw_square(11))),
-            ("large", "Large previews", toolbar_icon(_draw_square(16))),
+            ("list", "List View", toolbar_icon(_draw_list)),
+            ("small", "Small Previews", toolbar_icon(_draw_square(7))),
+            ("medium", "Medium Previews", toolbar_icon(_draw_square(11))),
+            ("large", "Large Previews", toolbar_icon(_draw_square(16))),
         ]
         for number, (mode, label, icon) in enumerate(views, start=1):
             action = QAction(icon, label, self, checkable=True)
@@ -462,7 +649,7 @@ class MainWindow(QMainWindow):
             tb.addAction(action)
             self.view_actions[mode] = action
 
-        self.preview_action = QAction(QIcon(str(ICON_DIR / "icon.svg")), "Full-screen preview", self, checkable=True)
+        self.preview_action = QAction(QIcon(str(ICON_DIR / "icon.svg")), "Full-Screen Preview", self, checkable=True)
         self.preview_action.setShortcut(QKeySequence(Qt.Key.Key_Space))
         self.preview_action.setToolTip("Full-screen preview  (Space; Esc to leave, ← → for other models)")
         self.preview_action.toggled.connect(self.set_preview)
@@ -548,7 +735,9 @@ class MainWindow(QMainWindow):
         self.viewer = ModelViewer()
         self.viewer.meshLoaded.connect(self._on_mesh_loaded)
         self.details = DetailsPanel(self.library.docs_for, self.unavailable)
-        self.details.tags.editingFinished.connect(self._save_tags)
+        self.details.tags.tagsChanged.connect(self._save_tags)
+        self.details.tags.tagClicked.connect(self.search.setText)
+        self.details.tags.set_completions(self.library.all_tags())
         self.details.favorite.toggled.connect(self._save_favorite)
         self.details.reveal.clicked.connect(lambda: self.details.row and reveal_in_file_manager(self.details.row["path"]))
         self.details.open.clicked.connect(self._open_current)
@@ -569,16 +758,147 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.main_split)
 
     def _build_menus(self):
-        menu = self.menuBar().addMenu("Library")
-        add = menu.addAction("Add Folder…", self.choose_folder)
-        add.setShortcut(QKeySequence("Ctrl+O"))
-        menu.addAction("Rescan All Folders", self.rescan)
-        menu.addSeparator()
-        menu.addAction("Restore Tags and Favorites from Backup…", self.restore_backup)
-        menu.addAction(
-            "Show Backup in " + ("Finder" if sys.platform == "darwin" else "Folder"),
+        """A Windows-style menu bar: File, Edit, View, Help, inside the window on every platform."""
+        bar = self.menuBar()
+        bar.setNativeMenuBar(False)  # on a Mac, keep it in the window instead of the top of the screen
+        bar.setStyleSheet(
+            "QMenuBar { padding: 2px 4px; }"
+            "QMenuBar::item { padding: 4px 10px; border-radius: 4px; background: transparent; }"
+            "QMenuBar::item:selected, QMenuBar::item:pressed { background: rgba(127, 127, 127, 0.18); }"
+        )
+        finder = "Finder" if sys.platform == "darwin" else "Folder"
+
+        def action(menu, text, slot, shortcut=None):
+            act = menu.addAction(text, slot)
+            if shortcut:
+                act.setShortcuts([QKeySequence(k) for k in shortcut] if isinstance(shortcut, list) else [QKeySequence(shortcut)])
+            return act
+
+        # File
+        file_menu = bar.addMenu("&File")
+        action(file_menu, "&Add Folder…", self.choose_folder, "Ctrl+O")
+        action(file_menu, "&Rescan All Folders", self.rescan, ["Ctrl+R", "F5"])
+        file_menu.addSeparator()
+        self.model_actions = [
+            action(file_menu, "&Open in Slicer / Default App", self._open_current, "Ctrl+Return"),
+            action(file_menu, f"Show in {finder}", self._reveal_current, "Ctrl+Shift+R"),
+        ]
+        file_menu.addSeparator()
+        action(file_menu, "E&xit", self.close, "Ctrl+Q")
+
+        # Edit
+        edit_menu = bar.addMenu("&Edit")
+        action(edit_menu, "&Find…", self._focus_search, "Ctrl+F")
+        edit_menu.addSeparator()
+        self.favorite_action = action(edit_menu, "Add to &Favorites", self._toggle_current_favorite, "Ctrl+D")
+        self.model_actions += [
+            self.favorite_action,
+            action(edit_menu, "Add &Tag", self._focus_tags, "Ctrl+T"),
+            action(edit_menu, "Regenerate &Preview", lambda: self.details.row and self._regenerate(self.details.row)),
+        ]
+        edit_menu.addSeparator()
+        action(edit_menu, "Restore Tags and Favorites from &Backup…", self.restore_backup)
+        action(
+            edit_menu,
+            f"Show Backup in {finder}",
             lambda: self.library.backup_path.exists() and reveal_in_file_manager(str(self.library.backup_path)),
         )
+        edit_menu.aboutToShow.connect(self._update_model_actions)
+        file_menu.aboutToShow.connect(self._update_model_actions)
+
+        # View
+        view_menu = bar.addMenu("&View")
+        for mode in VIEW_MODES:
+            view_menu.addAction(self.view_actions[mode])
+        view_menu.addSeparator()
+        view_menu.addAction(self.preview_action)
+        view_menu.addSeparator()
+        self._combo_menu(view_menu, "&Sort By", self.sort)
+        self._combo_menu(view_menu, "File &Type", self.type_filter)
+        view_menu.addSeparator()
+        self.full_path_action = view_menu.addAction("Show Full &Path on Hover")
+        self.full_path_action.setCheckable(True)
+        self.full_path_action.toggled.connect(self._set_show_full_path)
+        self.full_path_action.setChecked(QSettings().value("show_full_path", False, type=bool))
+
+        # Help
+        help_menu = bar.addMenu("&Help")
+        action(help_menu, "&Keyboard Shortcuts", self._show_shortcuts, "F1")
+        help_menu.addSeparator()
+        action(help_menu, f"&About {APP_NAME}", self._show_about)
+
+        self._update_model_actions()
+
+    def _combo_menu(self, parent, title, combo):
+        """A submenu of radio items that mirrors a toolbar combo box."""
+        menu = parent.addMenu(title)
+        group = QActionGroup(menu)
+        items = {}
+        for i in range(combo.count()):
+            text = combo.itemText(i)
+            act = menu.addAction(text, lambda t=text: combo.setCurrentText(t))
+            act.setCheckable(True)
+            group.addAction(act)
+            items[text] = act
+        items[combo.currentText()].setChecked(True)
+        combo.currentTextChanged.connect(lambda t: items[t].setChecked(True))
+
+    def _set_show_full_path(self, on):
+        self.models.show_full_path = on
+        QSettings().setValue("show_full_path", on)
+
+    def _update_model_actions(self):
+        """Grey out actions that need a selected model, and word the favorite action for it."""
+        row = self.details.row
+        for act in self.model_actions:
+            act.setEnabled(row is not None)
+        connected = row is not None and row["folder"] not in self.unavailable
+        for act in self.model_actions[:2]:  # open, show in Finder
+            act.setEnabled(connected)
+        self.favorite_action.setText("Remove from &Favorites" if row and row["favorite"] else "Add to &Favorites")
+
+    def _focus_search(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def _focus_tags(self):
+        if self.details.row:
+            self.details.tags.input.setFocus()
+
+    def _toggle_current_favorite(self):
+        row = self.details.row
+        if row:
+            self.details.favorite.setChecked(not row["favorite"])  # saves through the checkbox
+            self._update_model_actions()
+
+    def _reveal_current(self):
+        row = self.details.row
+        if row and row["folder"] not in self.unavailable:
+            reveal_in_file_manager(row["path"])
+
+    def _show_shortcuts(self):
+        lines = []
+        for menu in self.menuBar().findChildren(QMenu):
+            for act in menu.actions():
+                keys = act.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+                if keys and not act.isSeparator():
+                    lines.append(f"<tr><td>{html.escape(act.text().replace('&', ''))}</td><td>&nbsp;&nbsp;<b>{html.escape(keys)}</b></td></tr>")
+        lines.append("<tr><td>Next / previous model in full-screen preview</td><td>&nbsp;&nbsp;<b>→ ←</b></td></tr>")
+        lines.append("<tr><td>Leave full-screen preview</td><td>&nbsp;&nbsp;<b>Esc</b></td></tr>")
+        box = QMessageBox(self)
+        box.setWindowTitle("Keyboard Shortcuts")
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText("<table>" + "".join(dict.fromkeys(lines)) + "</table>")
+        box.exec()
+
+    def _show_about(self):
+        box = QMessageBox(self)
+        box.setWindowTitle(f"About {APP_NAME}")
+        box.setIconPixmap(QIcon(str(ICON_DIR / "icon.svg")).pixmap(96, 96))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(f"<h3>{APP_NAME} {__version__}</h3><p><i>Every maker needs a Hoardling.</i></p>"
+                    "<p>Organize, browse, find and view your 3D printing files.</p>")
+        box.exec()
 
     def _build_status(self):
         self.status_label = QLabel()
@@ -769,6 +1089,7 @@ class MainWindow(QMainWindow):
         else:
             self.details.show_row(None)
             self.viewer.clear()
+            self._update_model_actions()
 
     def _update_status(self):
         text = f"{len(self.models.rows):,} shown · {self.library.count():,} in the hoard"
@@ -789,6 +1110,7 @@ class MainWindow(QMainWindow):
         row = self.models.row_at(current)
         same_model = row is not None and self.details.row is not None and row["path"] == self.details.row["path"]
         self.details.show_row(row)
+        self._update_model_actions()
         if row and row["folder"] in self.unavailable:
             self.viewer.clear()  # the file is on a drive that is not connected
         elif row and not same_model:
@@ -871,14 +1193,13 @@ class MainWindow(QMainWindow):
         if self.details.row and self.details.row["path"] == path and self.details.row.get("dx") is None:
             self._on_thumbnail(path, mesh_stats(verts, faces))
 
-    def _save_tags(self):
+    def _save_tags(self, tags):
         row = self.details.row
-        if row is None:
+        if row is None or tags == row["tags"]:
             return
-        tags = ", ".join(t.strip() for t in self.details.tags.text().split(",") if t.strip())
-        if tags != row["tags"]:
-            self.library.update(row["path"], tags=tags)
-            self.models.refresh_path(row["path"], tags=tags)
+        self.library.update(row["path"], tags=tags)
+        self.models.refresh_path(row["path"], tags=tags)
+        self.details.tags.set_completions(self.library.all_tags())
 
     def _save_favorite(self, checked):
         row = self.details.row

@@ -323,6 +323,17 @@ class Library:
         row = self.conn.execute("SELECT * FROM models WHERE path = ?", (path,)).fetchone()
         return dict(row) if row else None
 
+    def all_tags(self):
+        """Every tag in the library, most used first, for suggestions."""
+        counts, spelling = {}, {}
+        for (text,) in self.conn.execute("SELECT tags FROM models WHERE tags != ''"):
+            for tag in (t.strip() for t in text.split(",")):
+                if tag:
+                    key = tag.lower()
+                    counts[key] = counts.get(key, 0) + 1
+                    spelling.setdefault(key, tag)
+        return [spelling[k] for k in sorted(counts, key=lambda k: (-counts[k], k))]
+
     def count(self):
         return self.conn.execute("SELECT COUNT(*) FROM models").fetchone()[0]
 
