@@ -61,6 +61,14 @@ Before every change to your folders, tags or favorites (and before a scan remove
 
 **Library → Restore Tags and Favorites from Backup…** puts the backup's tags and favorites back and re-adds any folders you removed. It doesn't clear anything else, and it backs up the current library first, so restoring again undoes it. Tags for models that aren't in the library at that moment (say, on a drive that isn't connected) are kept and applied when those models are next scanned.
 
+## Tests
+
+```bash
+.venv/bin/python tests/test_smoke.py
+```
+
+A quick pass over the main features in an offscreen window: view modes and sorting, full-screen preview, menus, search (including READMEs), tags, and a library folder on a drive that is unplugged and plugged back in. It uses a throwaway library in a temporary folder and its own settings, so your real library is never touched. It prints `ALL OK` when everything passes.
+
 ## Where data lives
 
 Your model files are never modified. The app only reads them.

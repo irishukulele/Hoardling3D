@@ -1,0 +1,223 @@
+"""Smoke test: one pass over Hoardling3D's main features in an offscreen window.
+
+Run from the project folder:
+
+    .venv/bin/python tests/test_smoke.py
+
+It builds a throwaway library of generated models in a temporary folder, uses its own settings
+(so your real library, tags and preferences are never touched), and prints ALL OK when every
+check passes. A failed check stops with an AssertionError naming it. The 3D viewer is replaced
+by a stand-in, because an offscreen window has no OpenGL.
+
+Covered: view modes and list sorting, full-screen preview, menus and hover text, searching
+names and READMEs, tags, and a library folder on a "drive" that is unplugged and plugged back in.
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import trimesh  # noqa: E402
+from PySide6.QtCore import QEventLoop, QTimer, Signal  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
+
+import hoardling.app as app_module  # noqa: E402
+from hoardling.app import Qt  # noqa: E402
+
+TEST_APP = "Hoardling3D-smoketest"
+TEST_ORG = "Hoardling-smoketest"
+
+
+class FakeViewer(QWidget):
+    meshLoaded = Signal(str, object, object)
+    shown = []
+
+    def show_model(self, path):
+        self.shown.append(path)
+
+    def clear(self):
+        pass
+
+    def shutdown(self):
+        pass
+
+
+def wait(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+def settle(cond, ms=10_000):
+    for _ in range(ms // 100):
+        wait(100)
+        if cond():
+            return True
+    return False
+
+
+def make_library(drive):
+    shapes = {
+        "Wyvern - 1/files/wyvern_body.stl": trimesh.creation.icosphere(radius=20),
+        "Wyvern - 1/files/wyvern_wings.stl": trimesh.creation.box((60, 40, 3)),
+        "Gears/sun_gear.stl": trimesh.creation.cylinder(radius=15, height=6),
+        "Gears/ring_gear.stl": trimesh.creation.torus(25, 4),
+    }
+    for rel, mesh in shapes.items():
+        (drive / rel).parent.mkdir(parents=True, exist_ok=True)
+        mesh.export(drive / rel)
+    (drive / "Wyvern - 1" / "README.txt").write_text("By MakerMorgan. Includes the body and wings. Silk PLA.")
+
+
+def run(root):
+    volumes = root / "Volumes"  # stands in for /Volumes
+    drive = volumes / "PrintDrive"
+    parked = root / "parked"  # where the "drive" goes while unplugged
+    make_library(drive)
+
+    w = app_module.MainWindow()
+    w.resize(1300, 800)
+    w.show()
+
+    def names():
+        return sorted(r["name"] for r in w.models.rows)
+
+    def select(name):
+        i = next(i for i, r in enumerate(w.models.rows) if r["name"] == name)
+        w._items_view().setCurrentIndex(w.models.index(i, 0))
+        wait(100)
+
+    w.add_folder(str(drive))
+    assert settle(
+        lambda: len(w.models.rows) == 4
+        and not w.scan_thread.isRunning()
+        and not w.indexer.isRunning()
+        and w.thumbs.pending_count() == 0
+    ), "library did not finish scanning and indexing"
+    wait(300)
+    assert names() == ["ring_gear", "sun_gear", "wyvern_body", "wyvern_wings"], names()
+
+    # Views keep the selection; list header sort keeps it too; the Sort menu clears the header sort.
+    select("sun_gear")
+    for mode in ["small", "medium", "large", "list"]:
+        w.view_actions[mode].trigger()
+        wait(100)
+        assert w.details.row["name"] == "sun_gear", f"selection lost switching to {mode}"
+        assert w.center.currentWidget() is (w.list if mode == "list" else w.grid)
+    w.list.sortByColumn(app_module.SIZE, Qt.SortOrder.DescendingOrder)
+    sizes = [r["size"] for r in w.models.rows]
+    assert sizes == sorted(sizes, reverse=True) and w.details.row["name"] == "sun_gear"
+    w.sort.setCurrentText("Largest")
+    w.sort.setCurrentText("Name")
+    assert w.list.header().sortIndicatorSection() == -1
+    print("views and sorting: ok")
+
+    # Full-screen preview, with arrow-key stepping.
+    w.preview_action.trigger()
+    wait(100)
+    assert w._previewing and not w.sidebar.isVisible()
+    before = w.details.row["name"]
+    w._step(1)
+    assert w.details.row["name"] != before
+    w.set_preview(False)
+    wait(100)
+    assert w.sidebar.isVisible() and not w.preview_action.isChecked()
+    print("preview: ok")
+
+    # Menu bar and hover text.
+    assert [a.text() for a in w.menuBar().actions()] == ["&File", "&Edit", "&View", "&Help"]
+    tip = lambda: w.models.data(w.models.index(0, 0), Qt.ItemDataRole.ToolTipRole)  # noqa: E731
+    assert "\n" not in tip()
+    w.full_path_action.trigger()
+    assert str(drive) in tip()
+    w.full_path_action.trigger()
+    w._show_shortcuts()
+    w._show_about()
+    print("menus and hover: ok")
+
+    # Search: README words, and a shared README not pulling in siblings named for another part.
+    for query, want in [
+        ("makermorgan", ["wyvern_body", "wyvern_wings"]),
+        ("wings", ["wyvern_wings"]),
+        ("gear", ["ring_gear", "sun_gear"]),
+    ]:
+        w.search.setText(query)
+        wait(400)
+        assert names() == want, (query, names())
+    w.search.setText("")
+    wait(400)
+    select("wyvern_wings")
+    assert "README.txt" in w.details.docs.text()
+    print("search and documents: ok")
+
+    # Tags: add, add several, ignore repeats, remove, click to search, suggestions.
+    tags = w.details.tags
+    assert tags.empty.isVisible() and not tags.add_button.isEnabled()
+    tags.input.setText("button plug")
+    tags.add_button.click()
+    tags.input.setText("PETG, gift, petg")
+    tags.input.returnPressed.emit()
+    stored = lambda: w.library.get(w.details.row["path"])["tags"]  # noqa: E731
+    assert stored() == "button plug, PETG, gift", stored()
+    chip = tags.flow.itemAt(2).widget()
+    chip.removed.emit(chip.tag)
+    assert stored() == "button plug, PETG", stored()
+    assert "PETG" in tags.completions.stringList()
+    tags.flow.itemAt(1).widget().clicked.emit("PETG")
+    wait(400)
+    assert w.search.text() == "PETG" and names() == ["wyvern_wings"], names()
+    w.search.setText("")
+    wait(400)
+    print("tags: ok")
+
+    # Unplug the drive: nothing deleted, models greyed out. Plug it back in: rescanned, tags kept.
+    shutil.move(str(drive), str(parked))
+    assert settle(lambda: str(drive) in w.unavailable), "unplugged drive not noticed"
+    assert len(w.models.rows) == 4, "models from an unplugged drive were removed"
+    assert w.models.data(w.models.index(0, 0), Qt.ItemDataRole.ForegroundRole) == app_module.UNAVAILABLE_GREY
+    shutil.move(str(parked), str(drive))
+    assert settle(lambda: str(drive) not in w.unavailable), "drive coming back not noticed"
+    assert settle(lambda: not w.scan_thread.isRunning())
+    assert w.library.get(str(drive / "Wyvern - 1/files/wyvern_wings.stl"))["tags"] == "button plug, PETG"
+    print("drives: ok")
+
+    w.close()
+
+
+def remove_test_settings():
+    home = Path.home()
+    for place in (
+        home / "Library" / "Application Support" / TEST_ORG,
+        home / "Library" / "Caches" / TEST_ORG,
+        home / ".local" / "share" / TEST_ORG,
+        home / ".cache" / TEST_ORG,
+    ):
+        shutil.rmtree(place, ignore_errors=True)
+    (home / "Library" / "Preferences" / f"com.{TEST_ORG.lower()}.{TEST_APP}.plist").unlink(missing_ok=True)
+    shutil.rmtree(home / ".config" / TEST_ORG, ignore_errors=True)
+
+
+def main():
+    app_module.ModelViewer = FakeViewer
+    app_module.AVAILABILITY_CHECK_MS = 600_000  # only the drive watcher may notice, so it gets tested
+    QMessageBox.exec = lambda self: 0  # the Help dialogs would otherwise wait for a click
+    app = QApplication(sys.argv)
+    app.setApplicationName(TEST_APP)
+    app.setOrganizationName(TEST_ORG)
+    with tempfile.TemporaryDirectory(prefix="hoardling-smoke-") as tmp:
+        root = Path(tmp).resolve()
+        app_module.mount_roots = lambda: [str(root / "Volumes")]
+        try:
+            run(root)
+        finally:
+            remove_test_settings()
+    print("ALL OK")
+
+
+if __name__ == "__main__":
+    main()

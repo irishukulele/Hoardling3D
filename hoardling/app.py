@@ -410,6 +410,9 @@ class TagEditor(QWidget):
         self.flow = FlowLayout(self.chips)
         self.empty = QLabel("No tags yet")
         self.empty.setStyleSheet("color: #8a8a92;")
+        # Same height as a chip, so the "Tags" label lines up with the first line either way.
+        self.empty.setFixedHeight(TagChip.HEIGHT)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.input = QLineEdit(placeholderText="New tag, e.g. PETG")
         self.input.setToolTip("Type a tag and press Enter. Separate several with commas.")
         self.input.returnPressed.connect(self.add_from_input)
@@ -498,7 +501,12 @@ class DetailsPanel(QWidget):
         form.addRow("Location", self.folder)
         form.addRow("Documents", self.docs)
         form.addRow("In the file", self.meta)
-        form.addRow("Tags", self.tags)
+        # Line the label up with the first line of the tags, not the middle of the whole tag area.
+        tags_label = QLabel("Tags")
+        tags_label.setFixedHeight(TagChip.HEIGHT)
+        tags_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.addRow(tags_label, self.tags)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
 
         buttons = QHBoxLayout()
         buttons.addWidget(self.reveal)
