@@ -98,6 +98,18 @@ Your model files are never modified. The app only reads them.
 | Thumbnail cache | `~/Library/Caches/Hoardling/Hoardling3D/` | `%LOCALAPPDATA%\Hoardling\Hoardling3D\cache\` |
 | Settings (window size, view, columns) | `~/Library/Preferences/com.hoardling.Hoardling3D.plist` | Registry: `HKEY_CURRENT_USER\Software\Hoardling\Hoardling3D` |
 
+## License
+
+Hoardling3D is **source-available** under the [PolyForm Shield License 1.0.0](LICENSE.md). Copyright (c) 2026 Jim Callahan.
+
+In plain words (the [license](LICENSE.md) is what counts):
+
+- **You can** use Hoardling3D for anything, including in a business, for example to organize a print shop's model library.
+- **You can** change the code, build your own copy, and share your changes, as long as the license and copyright notice go with them.
+- **You can't** use it to compete with Hoardling3D: no selling it, rebranding it, or making a rival file organizer from it, free or paid.
+
+Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms? Open an issue.
+
 ## Project layout
 
 | Path | Purpose |
@@ -118,4 +130,5 @@ Your model files are never modified. The app only reads them.
 | `assets/logo-mark-1024.png` | The logo: the one source picture every icon is made from |
 | `tools/make_icons.py` | Makes the app icon, `icon.ico` and the README wordmark from the logo. To change the logo, replace `assets/logo-mark-1024.png` and run it (and `./run.sh` rebuilds the Mac app's icon) |
 | `tests/test_smoke.py` | Offscreen smoke test |
+| `LICENSE.md`, `CONTRIBUTING.md` | The license (PolyForm Shield 1.0.0) and how to contribute |
 | `.github/workflows/tests.yml` | Runs the smoke test on Windows, macOS and Linux |

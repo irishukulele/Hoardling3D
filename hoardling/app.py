@@ -1023,8 +1023,11 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(f"About {APP_NAME}")
         box.setIconPixmap(QIcon(str(ICON_DIR / "icon.png")).pixmap(96, 96))
         box.setTextFormat(Qt.TextFormat.RichText)
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)  # the license link opens
         box.setText(f"<h3>{APP_NAME} {__version__}</h3><p><i>Every maker needs a Hoardling.</i></p>"
-                    "<p>Organize, browse, find and view your 3D printing files.</p>")
+                    "<p>Organize, browse, find and view your 3D printing files.</p>"
+                    "<p>Copyright © 2026 Jim Callahan.<br>Licensed under the "
+                    f'<a href="{feedback.REPO_URL}/blob/main/LICENSE.md">PolyForm Shield License 1.0.0</a>.</p>')
         box.exec()
 
     def _build_status(self):
