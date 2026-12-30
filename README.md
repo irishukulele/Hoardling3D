@@ -13,6 +13,7 @@ A desktop app to organize, browse, find and view your 3D printing files.
 - **List view** (⌘1), like Finder's: name, dimensions, size, kind, date modified and tags. Click a column header to sort.
 - **Full-screen preview**: click the dragon button or press Space. Use ← → to step through your models and Esc to leave.
 - **Search everything** about a model: its name, tags and folder, the title, designer, description and part names stored inside the file (3MF, STL, OBJ, STEP, PLY, glTF), notes and PDFs bundled inside 3MF projects, and the READMEs, text, HTML and PDF files in its folder or the folders above it. Filter by file type and sort by name, newest or largest.
+- **Names from inside the files**: many STL exporters write the model's own name into the file (e.g. `14_Hose_Barb_Coupler` in `car_clip_v4_14_hose_barb_coupler.stl`), and 3MF projects carry a title. When a file has one, it's the name shown and sorted by; the file name stays in the details panel and the tooltip. Exporter stamps like "Exported from Blender" are ignored. Turn it off with **View → Use Names from Inside Files**.
 - **Interactive 3D viewer**: rotate, zoom and pan, with Iso, Front, Top and Side views.
 - **Details**: dimensions (mm), triangle count and file size.
 - **Tags and favorites** for your own organization. A model's tags show as chips in the details panel: type a tag and press Enter or **Add Tag** (commas add several at once), click × to remove one, or click a tag to search for it. Tags you've used before are suggested as you type.

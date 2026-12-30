@@ -72,6 +72,12 @@ def make_library(drive):
         (drive / rel).parent.mkdir(parents=True, exist_ok=True)
         mesh.export(drive / rel)
     (drive / "Wyvern - 1" / "README.txt").write_text("By MakerMorgan. Includes the body and wings. Silk PLA.")
+    # A binary STL whose header names the model, as many exporters write it; and one with exporter junk.
+    for rel, header in [("Clips/car_clip_v4_14_hose_barb_coupler.stl", b"14_Hose_Barb_Coupler"),
+                        ("Clips/plain_clip.stl", b"Exported from Blender-4.1")]:
+        (drive / rel).parent.mkdir(parents=True, exist_ok=True)
+        data = trimesh.creation.box((10, 10, 30)).export(file_type="stl")
+        (drive / rel).write_bytes(header.ljust(80, b" ") + data[80:])
 
 
 def run(root):
@@ -95,13 +101,34 @@ def run(root):
     w.add_folder(str(drive) + os.sep)  # as drag and drop hands it over: stored without the separator
     assert w.library.folders() == [str(drive)], w.library.folders()
     assert settle(
-        lambda: len(w.models.rows) == 4
+        lambda: len(w.models.rows) == 6
         and not w.scan_thread.isRunning()
         and not w.indexer.isRunning()
         and w.thumbs.pending_count() == 0
     ), "library did not finish scanning and indexing"
     wait(300)
-    assert names() == ["ring_gear", "sun_gear", "wyvern_body", "wyvern_wings"], names()
+    assert names() == ["car_clip_v4_14_hose_barb_coupler", "plain_clip", "ring_gear", "sun_gear", "wyvern_body", "wyvern_wings"], names()
+
+    # Names from inside files: shown, sorted and searched by; the file name stays in the details.
+    shown = lambda: [w.models.data(w.models.index(i, 0)) for i in range(len(w.models.rows))]  # noqa: E731
+    assert settle(lambda: shown()[0] == "14_Hose_Barb_Coupler"), shown()  # once the indexer's refresh lands
+    assert shown() == ["14_Hose_Barb_Coupler", "plain_clip", "ring_gear", "sun_gear", "wyvern_body", "wyvern_wings"], shown()
+    select("car_clip_v4_14_hose_barb_coupler")
+    assert w.details.name.text() == "14_Hose_Barb_Coupler"
+    assert w.details.file.text() == "car_clip_v4_14_hose_barb_coupler.stl"
+    assert "14_Hose_Barb_Coupler\ncar_clip_v4_14_hose_barb_coupler.stl" in w.models.data(
+        w.models.index(0, 0), Qt.ItemDataRole.ToolTipRole)
+    w.search.setText("barb coupler")
+    wait(400)
+    assert names() == ["car_clip_v4_14_hose_barb_coupler"], names()
+    w.search.setText("")
+    wait(400)
+    w.titles_action.trigger()  # View > Use Names from Inside Files, off
+    assert shown()[0] == "car_clip_v4_14_hose_barb_coupler", shown()
+    assert w.details.name.text() == "car_clip_v4_14_hose_barb_coupler"
+    w.titles_action.trigger()
+    assert shown()[0] == "14_Hose_Barb_Coupler"
+    print("names from inside files: ok")
 
     # Views keep the selection; list header sort keeps it too; the Sort menu clears the header sort.
     select("sun_gear")
@@ -132,7 +159,8 @@ def run(root):
 
     # Menu bar and hover text.
     assert [a.text() for a in w.menuBar().actions()] == ["&File", "&Edit", "&View", "&Help"]
-    tip = lambda: w.models.data(w.models.index(0, 0), Qt.ItemDataRole.ToolTipRole)  # noqa: E731
+    plain = next(i for i, r in enumerate(w.models.rows) if r["name"] == "plain_clip")  # no title inside
+    tip = lambda: w.models.data(w.models.index(plain, 0), Qt.ItemDataRole.ToolTipRole)  # noqa: E731
     assert "\n" not in tip()
     w.full_path_action.trigger()
     assert str(drive) in tip()
@@ -179,7 +207,7 @@ def run(root):
     # Unplug the drive: nothing deleted, models greyed out. Plug it back in: rescanned, tags kept.
     shutil.move(str(drive), str(parked))
     assert settle(lambda: str(drive) in w.unavailable), "unplugged drive not noticed"
-    assert len(w.models.rows) == 4, "models from an unplugged drive were removed"
+    assert len(w.models.rows) == 6, "models from an unplugged drive were removed"
     assert w.models.data(w.models.index(0, 0), Qt.ItemDataRole.ForegroundRole) == app_module.UNAVAILABLE_GREY
     shutil.move(str(parked), str(drive))
     assert settle(lambda: str(drive) not in w.unavailable), "drive coming back not noticed"

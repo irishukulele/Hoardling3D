@@ -149,6 +149,11 @@ def _draw_square(side):
     return draw
 
 
+def display_name(row, titles=True):
+    """A model's own name from inside its file when it has one (and titles are on), else its file name."""
+    return (titles and row.get("title")) or row["name"]
+
+
 def format_dims(row):
     if row.get("dx") is None:
         return "…"
@@ -160,7 +165,7 @@ class ModelTable(QAbstractTableModel):
     """The models being shown. The icon grid uses the Name column; the list view shows every column."""
 
     SORT_KEYS = {
-        NAME: lambda r: r["name"].lower(),
+        NAME: lambda r: r["name"].lower(),  # replaced per table by the shown name; see _sorted
         DIMS: lambda r: -1 if r.get("dx") is None else r["dx"] * r["dy"] * r["dz"],
         SIZE: lambda r: r["size"],
         KIND: lambda r: r["ext"],
@@ -177,6 +182,7 @@ class ModelTable(QAbstractTableModel):
         self._index_of = {}
         self.unavailable = set()  # library folders that are not connected; shared with the window
         self.show_full_path = False  # tooltips show the full path (View > Show Full Path on Hover)
+        self.use_titles = True  # show names from inside the files (View > Use Names from Inside Files)
         self._loading = QIcon(placeholder("Rendering…"))
         self._broken = QIcon(placeholder("No preview"))
 
@@ -198,7 +204,10 @@ class ModelTable(QAbstractTableModel):
         column, order = self._sort
         if column < 0:
             return list(rows)
-        return sorted(rows, key=self.SORT_KEYS[column], reverse=order == Qt.SortOrder.DescendingOrder)
+        key = self.SORT_KEYS[column]
+        if column == NAME:
+            key = lambda r: (display_name(r, self.use_titles).lower(), r["name"].lower())  # noqa: E731
+        return sorted(rows, key=key, reverse=order == Qt.SortOrder.DescendingOrder)
 
     def _apply_sort(self):
         self.rows = self._sorted(self._library_order)
@@ -233,7 +242,7 @@ class ModelTable(QAbstractTableModel):
         column = index.column()
         if role == Qt.ItemDataRole.DisplayRole:
             if column == NAME:
-                return row["name"]
+                return display_name(row, self.use_titles)
             if column == DIMS:
                 return format_dims(row)
             if column == SIZE:
@@ -258,6 +267,9 @@ class ModelTable(QAbstractTableModel):
             return UNAVAILABLE_GREY
         if role == Qt.ItemDataRole.ToolTipRole:
             tip = f"{row['name']}.{row['ext']}"
+            shown = display_name(row, self.use_titles)
+            if shown != row["name"]:
+                tip = f"{shown}\n{tip}"
             if self.show_full_path:
                 tip += f"\n{row['path']}"
             if row["folder"] in self.unavailable:
@@ -458,11 +470,14 @@ class DetailsPanel(QWidget):
     def __init__(self, docs_for, unavailable, parent=None):
         super().__init__(parent)
         self.row = None
+        self.use_titles = True  # head the panel with the name from inside the file
         self.docs_for = docs_for  # path -> document paths that describe the model
         self.unavailable = unavailable  # library folders that are not connected
         self.name = QLabel(wordWrap=True)
         self.name.setStyleSheet("font-size: 16px; font-weight: 600;")
         self.kind, self.size, self.dims, self.tris = QLabel(), QLabel(), QLabel(), QLabel()
+        self.file = QLabel(wordWrap=True)
+        self.file.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.folder = QLabel(wordWrap=True)
         self.folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.docs = QLabel(wordWrap=True)
@@ -478,6 +493,7 @@ class DetailsPanel(QWidget):
 
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.addRow("File", self.file)
         form.addRow("Type", self.kind)
         form.addRow("File size", self.size)
         form.addRow("Dimensions", self.dims)
@@ -510,7 +526,7 @@ class DetailsPanel(QWidget):
             w.setEnabled(row is not None)
         if row is None:
             self.name.setText("No model selected")
-            for w in (self.kind, self.size, self.dims, self.tris, self.folder, self.docs, self.meta):
+            for w in (self.file, self.kind, self.size, self.dims, self.tris, self.folder, self.docs, self.meta):
                 w.setText("—")
             self.tags.set_tags("")
             self.tags.input.clear()
@@ -519,7 +535,8 @@ class DetailsPanel(QWidget):
         connected = row["folder"] not in self.unavailable
         self.reveal.setEnabled(connected)
         self.open.setEnabled(connected)
-        self.name.setText(row["name"])
+        self.name.setText(display_name(row, self.use_titles))
+        self.file.setText(f"{row['name']}.{row['ext']}")
         self.kind.setText(row["ext"].upper())
         self.size.setText(human_size(row["size"]))
         self.dims.setText(format_dims(row))
@@ -818,6 +835,11 @@ class MainWindow(QMainWindow):
         self.full_path_action.setCheckable(True)
         self.full_path_action.toggled.connect(self._set_show_full_path)
         self.full_path_action.setChecked(QSettings().value("show_full_path", False, type=bool))
+        self.titles_action = view_menu.addAction("Use &Names from Inside Files")
+        self.titles_action.setCheckable(True)
+        self.titles_action.setChecked(QSettings().value("use_titles", True, type=bool))
+        self.models.use_titles = self.details.use_titles = self.titles_action.isChecked()
+        self.titles_action.toggled.connect(self._set_use_titles)
 
         # Help
         help_menu = bar.addMenu("&Help")
@@ -840,6 +862,15 @@ class MainWindow(QMainWindow):
             items[text] = act
         items[combo.currentText()].setChecked(True)
         combo.currentTextChanged.connect(lambda t: items[t].setChecked(True))
+
+    def _set_use_titles(self, on):
+        """Name models by the title inside the file (e.g. "14_Hose_Barb_Coupler") or by file name."""
+        self.models.use_titles = self.details.use_titles = on
+        QSettings().setValue("use_titles", on)
+        self.models.layoutAboutToBeChanged.emit()
+        self.models.layoutChanged.emit()  # the grid and list redraw with the other names
+        self.refresh()  # and the Name sort follows them
+        self.details.show_row(self.details.row)
 
     def _set_show_full_path(self, on):
         self.models.show_full_path = on
@@ -1054,9 +1085,9 @@ class MainWindow(QMainWindow):
         self._on_index_progress()
 
     def _on_index_progress(self):
-        if self.search.text().strip():
-            self.refresh()
-        elif self.details.row:
+        # Newly indexed files can match the search, and can have a name of their own to show.
+        self.refresh()
+        if self.details.row:
             row = self.library.get(self.details.row["path"])
             if row:
                 self.details.row.update(row)
@@ -1070,6 +1101,7 @@ class MainWindow(QMainWindow):
             folder=None if key in (ALL_MODELS, FAVORITES) else key,
             favorites=key == FAVORITES,
             sort=self.sort.currentText(),
+            titles=self.models.use_titles,
         )
         selected = self.details.row["path"] if self.details.row else None
         self.models.set_rows(rows)

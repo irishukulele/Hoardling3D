@@ -2,7 +2,7 @@
 
 Two sources feed the search index:
 
-* Model metadata: titles, designers, descriptions and object names embedded in
+* Model metadata: titles (shown as the model's name), designers, descriptions and object names embedded in
   3MF, STL, OBJ, STEP, PLY and glTF files, plus notes and PDFs bundled inside
   3MF projects. Only the start of each file is read, so this stays fast.
 * Documents: READMEs, text, Markdown, HTML and PDF files in the library folders.
@@ -122,13 +122,46 @@ def _read_head(path, n):
         return f.read(n)
 
 
+# Header text that names the program or format, not the model: "Exported from Blender", "COLOR=...".
+_NOT_A_TITLE = re.compile(
+    r"export|generat|creat|convert|binary|\bstl\b|\bascii\b|solidworks|autodesk|fusion ?360|inventor|"
+    r"blender|onshape|rhino|openscad|meshmixer|meshlab|sketchup|freecad|tinkercad|cura|prusa|slic3r|"
+    r"bambu|orca|netfabb|materialise|magics|vcg|numpy|trimesh|cadquery|catia|creo|\bnx\b|zbrush|"
+    r"3d ?builder|meshconv|color *=|material *=|untitled|^(mesh|model|object|part|body|default|"
+    r"unnamed|noname|none|stl ?file|solid)[\s_-]*\d*$",
+    re.I,
+)
+_TITLE_MAX = 120
+
+
+def clean_title(text):
+    """A model's own name from inside its file, or "" if the text is not a usable name."""
+    text = "".join(c if c.isprintable() else " " for c in text.split("\x00", 1)[0])
+    text = _WS.sub(" ", text).strip(" _-.")
+    if not (2 <= len(text) <= _TITLE_MAX) or _NOT_A_TITLE.search(text):
+        return ""
+    # Mostly letters and digits: rules out leftover binary bytes and decorations like "*****".
+    if sum(c.isalnum() for c in text) < 0.7 * len(text.replace(" ", "")) or not any(c.isalpha() for c in text):
+        return ""
+    return text
+
+
 def _stl_meta(path):
-    head = _read_head(path, 512)
-    if head[:5].lower() == b"solid":
-        return head.split(b"\n", 1)[0][5:].decode("utf-8", errors="ignore")
-    # Binary STL: an 80-byte header that often names the model or the program that made it.
-    header = head[:80].decode("latin-1")
-    return " ".join(re.findall(r"[A-Za-z][\w\-. ]{2,}", header))
+    """(searchable text, title) from an STL: the name after "solid" in a text STL, or the 80-byte
+    header of a binary one, where many exporters put the model's name."""
+    with open(path, "rb") as f:
+        head = f.read(512)
+        f.seek(0, 2)
+        size = f.tell()
+    count = struct.unpack("<I", head[80:84])[0] if len(head) >= 84 else -1
+    if size == 84 + 50 * count:  # binary, even when the header happens to start with "solid"
+        text = head[:80].decode("latin-1")
+        if text[:5].lower() == "solid":
+            text = text[5:]
+    else:
+        text = head.split(b"\n", 1)[0][5:].decode("utf-8", errors="ignore")
+    text = text.split("\x00", 1)[0]
+    return "".join(c if c.isprintable() else " " for c in text), clean_title(text)
 
 
 _3MF_META = re.compile(r'<metadata\s+name="([^"]+)"[^>]*>(.*?)</metadata>', re.S)
@@ -138,7 +171,7 @@ _SKIP_3MF_KEYS = {"CreationDate", "ModificationDate", "Thumbnail", "DesignerCove
 
 
 def _3mf_meta(path):
-    parts = []
+    parts, title = [], ""
     with zipfile.ZipFile(path) as zf:
         for info in zf.infolist():
             name = info.filename
@@ -149,6 +182,8 @@ def _3mf_meta(path):
                 for key, value in _3MF_META.findall(head):
                     if key not in _SKIP_3MF_KEYS:
                         parts.append(_strip_html(html.unescape(value)))
+                    if key.lower() == "title" and not title:
+                        title = clean_title(_strip_html(html.unescape(value)))
                 parts += [html.unescape(n) for n in _3MF_OBJECT_NAME.findall(head)]
             elif lower.startswith("metadata/") and lower.endswith(".config") and "model" in lower:
                 # Object and part names from Bambu Studio, OrcaSlicer and PrusaSlicer projects.
@@ -162,7 +197,7 @@ def _3mf_meta(path):
                     parts.append(doc_text_from_bytes(zf.read(info), Path(lower).suffix)[:MAX_META_TEXT])
                 except Exception:
                     pass
-    return " ".join(parts)
+    return " ".join(parts), title
 
 
 def _obj_meta(path):
@@ -250,14 +285,17 @@ _META_READERS = {
 
 
 def model_meta(path, ext):
-    """Searchable text embedded in a model file; empty if there is none or it cannot be read."""
+    """(searchable text, title) embedded in a model file. The title is the model's own name, when
+    the file has one worth showing; both are empty if there is nothing or it cannot be read."""
     reader = _META_READERS.get(ext)
     if reader is None:
-        return ""
+        return "", ""
     try:
-        return _clean(reader(path), MAX_META_TEXT)
+        found = reader(path)
     except Exception:
-        return ""
+        return "", ""
+    text, title = found if isinstance(found, tuple) else (found, "")
+    return _clean(text, MAX_META_TEXT), title
 
 
 # ---- background indexing ----
@@ -327,15 +365,17 @@ class IndexThread(QThread):
                         conn.execute("DELETE FROM doc_fts WHERE rowid = ?", (row_id,))
                         conn.execute("INSERT INTO doc_fts(rowid, text) VALUES (?, ?)", (row_id, text))
                 else:
+                    text, title = text
                     cur = conn.execute(
-                        "UPDATE models SET meta = ?, indexed = size || '|' || mtime WHERE id = ? AND size = ? AND mtime = ?",
-                        (text, row_id, size, mtime),
+                        "UPDATE models SET meta = ?, title = ?, indexed = size || '|' || mtime"
+                        " WHERE id = ? AND size = ? AND mtime = ?",
+                        (text, title, row_id, size, mtime),
                     )
                     if cur.rowcount:
                         conn.execute("DELETE FROM model_fts WHERE rowid = ?", (row_id,))
                         conn.execute(
                             "INSERT INTO model_fts(rowid, words, meta) VALUES (?, ?, ?)",
-                            (row_id, name_words(task[6]), text),
+                            (row_id, f"{name_words(task[6])} {name_words(title)}", text),
                         )
 
 

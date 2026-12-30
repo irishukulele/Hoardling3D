@@ -81,10 +81,14 @@ class FolderUnavailable(Exception):
 MODEL_COLUMNS = {
     "meta": "TEXT NOT NULL DEFAULT ''",  # text embedded in the model file
     "indexed": "TEXT",  # "size|mtime" of the version whose metadata is indexed
+    "title": "TEXT NOT NULL DEFAULT ''",  # the model's own name from inside the file, if it has one
 }
 
+# The name a model is shown and sorted by: its own title when it has one, otherwise its file name.
+DISPLAY_NAME = "COALESCE(NULLIF(title, ''), name)"
+
 SORTS = {
-    "Name": "name COLLATE NOCASE",
+    "Name": f"{DISPLAY_NAME} COLLATE NOCASE, name COLLATE NOCASE",
     "Newest": "mtime DESC",
     "Largest": "size DESC",
 }
@@ -105,6 +109,9 @@ class Library:
             for column, decl in MODEL_COLUMNS.items():
                 if column not in have:
                     self.conn.execute(f"ALTER TABLE models ADD COLUMN {column} {decl}")
+            if "title" not in have:
+                # Read every model again once, to pick up the titles inside the files.
+                self.conn.execute("UPDATE models SET indexed = NULL")
         self._normalize_folders()
 
     def _normalize_folders(self):
@@ -299,10 +306,10 @@ class Library:
             for table in ("models", "docs")
         )
 
-    def search(self, text="", ext=None, folder=None, favorites=False, sort="Name"):
+    def search(self, text="", ext=None, folder=None, favorites=False, sort="Name", titles=True):
         """Every word in `text` must match the model, either directly or through a document.
 
-        Directly: anywhere in its name, tags or path, or as the start of a word in its embedded metadata.
+        Directly: anywhere in its file name, title, tags or path, or as the start of a word in its embedded metadata.
         Through a document: as the start of a word in a README or PDF that describes it. A document is
         shared by every model in its folder, so it only counts when none of those models match the word
         directly. Otherwise a PDF listing all the parts in a download would make every part match the
@@ -312,8 +319,8 @@ class Library:
         for word in text.split():
             like = f"%{word}%"
             query = fts_query(word)
-            direct = "{m}name LIKE ? OR {m}tags LIKE ? OR {m}path LIKE ?"
-            direct_args = [like, like, like]
+            direct = "{m}name LIKE ? OR {m}title LIKE ? OR {m}tags LIKE ? OR {m}path LIKE ?"
+            direct_args = [like, like, like, like]
             if query:
                 direct += " OR {m}id IN (SELECT rowid FROM model_fts WHERE model_fts MATCH ?)"
                 direct_args.append(query)
@@ -336,7 +343,10 @@ class Library:
             args.append(folder)
         if favorites:
             sql.append("AND favorite = 1")
-        sql.append(f"ORDER BY {SORTS.get(sort, SORTS['Name'])}")
+        order = SORTS.get(sort, SORTS["Name"])
+        if sort == "Name" and not titles:
+            order = "name COLLATE NOCASE"
+        sql.append(f"ORDER BY {order}")
         return [dict(r) for r in self.conn.execute(" ".join(sql), args)]
 
     def get(self, path):
