@@ -106,11 +106,12 @@ Your model files are never modified. The app only reads them.
 | `hoardling/thumbnails.py` | Background thumbnail renderer and cache |
 | `hoardling/viewer.py` | Interactive 3D viewer (VTK/pyvista) |
 | `hoardling/desktop.py` | Everything that differs between Mac, Windows and Linux: file browser, drives, taskbar identity |
-| `hoardling/resources/` | App icon (`icon.svg`; `icon.ico` for Windows) |
+| `hoardling/resources/` | App icon (`icon.png`; `icon.ico` for Windows), made by `tools/make_icons.py` |
 | `setup.sh`, `run.sh` | Mac and Linux: set up, start |
 | `setup.bat`, `run.bat` | Windows: set up, start |
 | `tools/mac/make_app.py` | Builds Hoardling3D.app |
 | `tools/windows/make_shortcut.py` | Makes the Start menu and desktop shortcuts, and `icon.ico` |
-| `tools/make_logo.py` | Generates the logo SVGs in `assets/` |
+| `assets/logo-mark-1024.png` | The logo: the one source picture every icon is made from |
+| `tools/make_icons.py` | Makes the app icon, `icon.ico` and the README wordmark from the logo. To change the logo, replace `assets/logo-mark-1024.png` and run it (and `./run.sh` rebuilds the Mac app's icon) |
 | `tests/test_smoke.py` | Offscreen smoke test |
 | `.github/workflows/tests.yml` | Runs the smoke test on Windows, macOS and Linux |

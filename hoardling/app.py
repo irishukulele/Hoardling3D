@@ -10,6 +10,7 @@ os.environ.setdefault("QT_API", "pyside6")
 
 from PySide6.QtCore import (
     QAbstractTableModel,
+    QEvent,
     QThread,
     QDateTime,
     QFileSystemWatcher,
@@ -464,6 +465,70 @@ class TagEditor(QWidget):
         self.tagsChanged.emit(text)
 
 
+class SidebarLogo(QWidget):
+    """The app's logo at the top of the sidebar. The − button folds it down to a slim row with a
+    small icon and the app name; + (or clicking the small icon) brings it back."""
+
+    LARGE = 128
+    SMALL = 20
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.icon = QIcon(str(ICON_DIR / "icon.png"))
+
+        self.large = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.large.setToolTip(APP_NAME)
+        self.small = QLabel()
+        self.small.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.small.setToolTip("Show the logo")
+        self.small.mousePressEvent = lambda _event: self.set_minimized(False)
+        self.title = QLabel(APP_NAME)
+        self.title.setStyleSheet("font-weight: 600;")
+        self.button = QToolButton(autoRaise=True)
+        self.button.setFixedSize(20, 20)
+        self.button.setStyleSheet("QToolButton { font-size: 14px; font-weight: 600; padding: 0; }")
+        self.button.clicked.connect(lambda: self.set_minimized(not self.minimized))
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+        top.addWidget(self.small)
+        top.addWidget(self.title)
+        top.addStretch()
+        top.addWidget(self.button, alignment=Qt.AlignmentFlag.AlignTop)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 6, 6, 6)
+        layout.setSpacing(0)
+        layout.addLayout(top)
+        layout.addWidget(self.large)
+
+        self.minimized = False
+        self.set_minimized(QSettings().value("logo_minimized", False, type=bool))
+
+    def set_minimized(self, minimized):
+        self.minimized = minimized
+        self.large.setVisible(not minimized)
+        self.small.setVisible(minimized)
+        self.title.setVisible(minimized)
+        self.button.setText("+" if minimized else "−")
+        self.button.setToolTip("Show the logo" if minimized else "Minimize the logo")
+        self._render()
+        QSettings().setValue("logo_minimized", minimized)
+
+    def _render(self):
+        # Rendered at the screen's pixel density, so the logo stays sharp on Retina displays.
+        ratio = self.devicePixelRatioF()
+        for label, size in ((self.large, self.LARGE), (self.small, self.SMALL)):
+            pm = self.icon.pixmap(QSize(size, size), ratio)
+            label.setPixmap(pm)
+            label.setFixedHeight(size)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange:
+            self._render()
+
+
 class DetailsPanel(QWidget):
     MAX_META_SHOWN = 400
 
@@ -664,7 +729,7 @@ class MainWindow(QMainWindow):
             tb.addAction(action)
             self.view_actions[mode] = action
 
-        self.preview_action = QAction(QIcon(str(ICON_DIR / "icon.svg")), "Full-Screen Preview", self, checkable=True)
+        self.preview_action = QAction(QIcon(str(ICON_DIR / "icon.png")), "Full-Screen Preview", self, checkable=True)
         self.preview_action.setShortcut(QKeySequence(Qt.Key.Key_Space))
         self.preview_action.setToolTip("Full-screen preview  (Space; Esc to leave, ← → for other models)")
         self.preview_action.toggled.connect(self.set_preview)
@@ -763,8 +828,17 @@ class MainWindow(QMainWindow):
         self.right_split.setStretchFactor(0, 3)
         self.right_split.setStretchFactor(1, 1)
 
+        # The sidebar: the logo, then the library list.
+        self.logo = SidebarLogo()
+        self.sidebar_panel = QWidget()
+        side = QVBoxLayout(self.sidebar_panel)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(0)
+        side.addWidget(self.logo)
+        side.addWidget(self.sidebar, 1)
+
         self.main_split = QSplitter()
-        self.main_split.addWidget(self.sidebar)
+        self.main_split.addWidget(self.sidebar_panel)
         self.main_split.addWidget(self.center)
         self.main_split.addWidget(self.right_split)
         self.main_split.setStretchFactor(1, 3)
@@ -923,7 +997,7 @@ class MainWindow(QMainWindow):
     def _show_about(self):
         box = QMessageBox(self)
         box.setWindowTitle(f"About {APP_NAME}")
-        box.setIconPixmap(QIcon(str(ICON_DIR / "icon.svg")).pixmap(96, 96))
+        box.setIconPixmap(QIcon(str(ICON_DIR / "icon.png")).pixmap(96, 96))
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(f"<h3>{APP_NAME} {__version__}</h3><p><i>Every maker needs a Hoardling.</i></p>"
                     "<p>Organize, browse, find and view your 3D printing files.</p>")
@@ -1188,13 +1262,13 @@ class MainWindow(QMainWindow):
             if self.details.row is None and self.models.rows:
                 self._items_view().setCurrentIndex(self.models.index(0, 0))
             self._state_before_preview = (self.windowState(), self.main_split.saveState(), self.right_split.saveState())
-            for widget in (self.sidebar, self.center, self.details, self.statusBar()):
+            for widget in (self.sidebar_panel, self.center, self.details, self.statusBar()):
                 widget.hide()
             self.showFullScreen()
             self.viewer.setFocus()
         else:
             window_state, main_state, right_state = self._state_before_preview
-            for widget in (self.sidebar, self.center, self.details, self.statusBar()):
+            for widget in (self.sidebar_panel, self.center, self.details, self.statusBar()):
                 widget.show()
             self.setWindowState(window_state)
             self.main_split.restoreState(main_state)
@@ -1324,7 +1398,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("Hoardling")
-    app.setWindowIcon(QIcon(str(ICON_DIR / "icon.svg")))
+    app.setWindowIcon(QIcon(str(ICON_DIR / "icon.png")))
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

@@ -24,16 +24,15 @@ import sysconfig
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QGuiApplication, QImage, QPainter
-from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication, QImage
 
 APP_NAME = "Hoardling3D"
 BUNDLE_ID = "com.hoardling.hoardling3d"
 
 REPO = Path(__file__).resolve().parents[2]
 VENV = REPO / ".venv"
-ICON_SVG = REPO / "assets" / "logo-mark.svg"
+ICON_SOURCE = REPO / "assets" / "logo-mark-1024.png"
 
 
 def find_gui_python():
@@ -47,16 +46,12 @@ def find_gui_python():
 
 
 def render_icon_png(size):
-    """Render the logo at the size macOS icons use: art at 824/1024 of the canvas, centred."""
-    img = QImage(size, size, QImage.Format_ARGB32)
-    img.fill(Qt.transparent)
-    art = round(size * 824 / 1024)
-    offset = (size - art) / 2
-    p = QPainter(img)
-    p.setRenderHint(QPainter.Antialiasing)
-    QSvgRenderer(str(ICON_SVG)).render(p, QRectF(offset, offset, art, art))
-    p.end()
-    return img
+    """The logo at one of the sizes an .icns holds. The source is already laid out on Apple's icon
+    grid (the rounded square about 824/1024 of the canvas, centred), so it is only scaled."""
+    img = QImage(str(ICON_SOURCE))
+    if img.isNull():
+        sys.exit(f"Could not read {ICON_SOURCE}")
+    return img.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
 def make_icns(dest):

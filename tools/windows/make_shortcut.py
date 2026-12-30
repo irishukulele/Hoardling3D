@@ -20,24 +20,25 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # render the icon without opening a window
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt  # noqa: E402
-from PySide6.QtGui import QGuiApplication, QImage, QPainter  # noqa: E402
-from PySide6.QtSvg import QSvgRenderer  # noqa: E402
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, Qt  # noqa: E402
+from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
 
 APP_NAME = "Hoardling3D"
 REPO = Path(__file__).resolve().parents[2]
-ICON_SVG = REPO / "hoardling" / "resources" / "icon.svg"
+ICON_SOURCE = REPO / "assets" / "logo-mark-1024.png"
+# Windows icons fill their square more than Mac ones: trim the source's margin, keeping the tail.
+ICO_CROP = QRect(51, 51, 922, 922)
 ICON_ICO = REPO / "hoardling" / "resources" / "icon.ico"
 ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)  # what Explorer, the taskbar and Start ask for
 
 
 def _png(size):
-    img = QImage(size, size, QImage.Format.Format_ARGB32)
-    img.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(img)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    QSvgRenderer(str(ICON_SVG)).render(painter, QRectF(0, 0, size, size))
-    painter.end()
+    source = QImage(str(ICON_SOURCE))
+    if source.isNull():
+        sys.exit(f"Could not read {ICON_SOURCE}")
+    img = source.copy(ICO_CROP).scaled(
+        size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+    )
     data = QByteArray()
     buffer = QBuffer(data)
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)

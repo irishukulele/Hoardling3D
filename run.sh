@@ -10,7 +10,7 @@ cd "$(dirname "$0")" || exit 1
 if [ "$(uname)" = "Darwin" ]; then
     APP="build/Hoardling3D.app"
     LAUNCHER="$APP/Contents/MacOS/Hoardling3D"
-    if [ ! -x "$LAUNCHER" ] || [ tools/mac/make_app.py -nt "$APP" ] || [ assets/logo-mark.svg -nt "$APP" ] || [ .venv/pyvenv.cfg -nt "$APP" ]; then
+    if [ ! -x "$LAUNCHER" ] || [ tools/mac/make_app.py -nt "$APP" ] || [ assets/logo-mark-1024.png -nt "$APP" ] || [ .venv/pyvenv.cfg -nt "$APP" ]; then
         echo "Preparing Hoardling3D.app for this folder…"
         .venv/bin/python tools/mac/make_app.py build --dev >/dev/null 2>&1 || {
             echo "Could not build the app bundle; starting with plain Python instead." >&2

@@ -9,7 +9,7 @@ folder and its data in Qt's separate test location (so your real library, tags a
 never touched, on any platform), and prints ALL OK when every check passes. A failed check stops with an AssertionError naming it. The 3D viewer is replaced
 by a stand-in, because an offscreen window has no OpenGL.
 
-Covered: view modes and list sorting, full-screen preview, menus and hover text, searching
+Covered: view modes and list sorting, full-screen preview, menus and hover text, the sidebar logo, searching
 names and READMEs, tags, and a library folder on a "drive" that is unplugged and plugged back in.
 """
 
@@ -168,6 +168,17 @@ def run(root):
     w._show_shortcuts()
     w._show_about()
     print("menus and hover: ok")
+
+    # Sidebar logo: − folds it to a slim row, + brings it back, and the choice is remembered.
+    logo = w.logo
+    assert logo.large.isVisible() and not logo.small.isVisible() and logo.button.text() == "−"
+    logo.button.click()
+    assert logo.minimized and not logo.large.isVisible() and logo.small.isVisible() and logo.button.text() == "+"
+    assert QSettings().value("logo_minimized", type=bool) is True
+    assert app_module.SidebarLogo().minimized, "minimized logo not remembered"
+    logo.button.click()
+    assert not logo.minimized and logo.large.isVisible()
+    print("sidebar logo: ok")
 
     # Search: README words, and a shared README not pulling in siblings named for another part.
     for query, want in [
