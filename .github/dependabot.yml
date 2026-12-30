@@ -1,0 +1,30 @@
+# Dependabot: opens pull requests when new versions come out of the pinned packages in
+# requirements.txt and the pinned actions in .github/workflows/. Nothing changes until a pull
+# request is reviewed and merged; the Tests workflow runs on each one first.
+# (Fixes for known security problems come separately, as soon as they're published.)
+
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      packages:  # one pull request for all of them, not one each
+        patterns: ["*"]
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: build  # "build(deps): ..." makes no new Hoardling3D version by itself
+      include: scope
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: ci
+      include: scope

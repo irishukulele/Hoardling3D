@@ -142,3 +142,4 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `.github/workflows/tests.yml` | Runs the smoke test on Windows, macOS and Linux |
 | `.github/workflows/release.yml`, `pyproject.toml` | Versioning: works out each new version from commit messages, updates `CHANGELOG.md`, tags it and publishes a GitHub Release |
 | `CHANGELOG.md` | What changed in each version |
+| `.github/dependabot.yml` | Monthly pull requests for new versions of the pinned packages and actions |

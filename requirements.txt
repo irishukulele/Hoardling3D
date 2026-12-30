@@ -1,6 +1,6 @@
 # Exact versions, so a new (or hijacked) release of a package never reaches users without a review.
 # To upgrade: change a version here, run setup again, run tests/test_smoke.py, and commit.
-# Dependabot opens a pull request here when one of these has a known security problem.
+# Dependabot opens a pull request here for new versions (monthly) and for security fixes (right away).
 PySide6==6.12.1
 numpy==2.4.6
 trimesh==5.2.6

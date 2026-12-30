@@ -9,6 +9,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read  # the tests only read the code
+
 jobs:
   smoke:
     name: Smoke test (${{ matrix.os }})
@@ -22,9 +25,10 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       PYTHON_VERSION: "3.11"
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to exact commits, so a changed tag upstream can't change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
