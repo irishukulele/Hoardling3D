@@ -4,9 +4,9 @@ Run from the project folder:
 
     .venv/bin/python tests/test_smoke.py
 
-It builds a throwaway library of generated models in a temporary folder, uses its own settings
-(so your real library, tags and preferences are never touched), and prints ALL OK when every
-check passes. A failed check stops with an AssertionError naming it. The 3D viewer is replaced
+It builds a throwaway library of generated models in a temporary folder, keeps its settings in that
+folder and its data in Qt's separate test location (so your real library, tags and preferences are
+never touched, on any platform), and prints ALL OK when every check passes. A failed check stops with an AssertionError naming it. The 3D viewer is replaced
 by a stand-in, because an offscreen window has no OpenGL.
 
 Covered: view modes and list sorting, full-screen preview, menus and hover text, searching
@@ -23,7 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import trimesh  # noqa: E402
-from PySide6.QtCore import QEventLoop, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import QEventLoop, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 import hoardling.app as app_module  # noqa: E402
@@ -92,7 +92,8 @@ def run(root):
         w._items_view().setCurrentIndex(w.models.index(i, 0))
         wait(100)
 
-    w.add_folder(str(drive))
+    w.add_folder(str(drive) + os.sep)  # as drag and drop hands it over: stored without the separator
+    assert w.library.folders() == [str(drive)], w.library.folders()
     assert settle(
         lambda: len(w.models.rows) == 4
         and not w.scan_thread.isRunning()
@@ -189,33 +190,37 @@ def run(root):
     w.close()
 
 
-def remove_test_settings():
-    home = Path.home()
-    for place in (
-        home / "Library" / "Application Support" / TEST_ORG,
-        home / "Library" / "Caches" / TEST_ORG,
-        home / ".local" / "share" / TEST_ORG,
-        home / ".cache" / TEST_ORG,
-    ):
-        shutil.rmtree(place, ignore_errors=True)
-    (home / "Library" / "Preferences" / f"com.{TEST_ORG.lower()}.{TEST_APP}.plist").unlink(missing_ok=True)
-    shutil.rmtree(home / ".config" / TEST_ORG, ignore_errors=True)
+def isolate(settings_dir):
+    """Keep the test's settings and data away from the real app's, on every platform."""
+    QStandardPaths.setTestModeEnabled(True)  # library database and thumbnail cache go to a test location
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)  # settings in a file, not the registry or a plist
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(settings_dir))
+
+
+def remove_test_data():
+    for location in (QStandardPaths.StandardLocation.AppDataLocation, QStandardPaths.StandardLocation.CacheLocation):
+        place = Path(QStandardPaths.writableLocation(location))
+        # The test's own organization folder (".../Hoardling-smoketest/<app>"), and nothing else.
+        org = next((p for p in [place, *place.parents] if p.name == TEST_ORG), None)
+        if org is not None:
+            shutil.rmtree(org, ignore_errors=True)
 
 
 def main():
     app_module.ModelViewer = FakeViewer
     app_module.AVAILABILITY_CHECK_MS = 600_000  # only the drive watcher may notice, so it gets tested
     QMessageBox.exec = lambda self: 0  # the Help dialogs would otherwise wait for a click
-    app = QApplication(sys.argv)
-    app.setApplicationName(TEST_APP)
-    app.setOrganizationName(TEST_ORG)
-    with tempfile.TemporaryDirectory(prefix="hoardling-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="hoardling-smoke-", ignore_cleanup_errors=True) as tmp:
         root = Path(tmp).resolve()
-        app_module.mount_roots = lambda: [str(root / "Volumes")]
+        isolate(root / "settings")
+        app = QApplication(sys.argv)
+        app.setApplicationName(TEST_APP)
+        app.setOrganizationName(TEST_ORG)
+        app_module.desktop.mount_roots = lambda: [str(root / "Volumes")]
         try:
             run(root)
         finally:
-            remove_test_settings()
+            remove_test_data()
     print("ALL OK")
 
 

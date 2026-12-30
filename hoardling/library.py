@@ -105,6 +105,23 @@ class Library:
             for column, decl in MODEL_COLUMNS.items():
                 if column not in have:
                     self.conn.execute(f"ALTER TABLE models ADD COLUMN {column} {decl}")
+        self._normalize_folders()
+
+    def _normalize_folders(self):
+        """Older versions stored folders as given, e.g. with a trailing slash from drag and drop, or with
+        forward slashes on Windows. Store them in the platform's normal form instead, so they compare
+        equal to the directories a scan walks through."""
+        with self.conn:
+            for folder in self.folders():
+                normal = normalize_folder(folder)
+                if normal == folder:
+                    continue
+                if normal not in self.folders():
+                    self.conn.execute("UPDATE folders SET path = ? WHERE path = ?", (normal, folder))
+                else:
+                    self.conn.execute("DELETE FROM folders WHERE path = ?", (folder,))
+                self.conn.execute("UPDATE models SET folder = ? WHERE folder = ?", (normal, folder))
+                self.conn.execute("UPDATE docs SET folder = ? WHERE folder = ?", (normal, folder))
 
     def folders(self):
         return [r["path"] for r in self.conn.execute("SELECT path FROM folders ORDER BY path")]
@@ -149,7 +166,7 @@ class Library:
         Returns (folders added, models updated, models waiting to be scanned)."""
         src = sqlite3.connect(f"file:{self.backup_path.as_posix()}?mode=ro", uri=True)
         try:
-            folders = [r[0] for r in src.execute("SELECT path FROM folders")]
+            folders = list(dict.fromkeys(normalize_folder(r[0]) for r in src.execute("SELECT path FROM folders")))
             marked = src.execute("SELECT path, tags, favorite FROM models WHERE tags != '' OR favorite = 1").fetchall()
         finally:
             src.close()
@@ -173,9 +190,12 @@ class Library:
     # ---- folders ----
 
     def add_folder(self, path):
+        """Add a library folder; returns it as stored (normalized)."""
+        path = normalize_folder(path)
         self.backup()
         with self.conn:
-            self.conn.execute("INSERT OR IGNORE INTO folders(path) VALUES (?)", (str(path),))
+            self.conn.execute("INSERT OR IGNORE INTO folders(path) VALUES (?)", (path,))
+        return path
 
     def remove_folder(self, path):
         self.backup()
@@ -343,6 +363,12 @@ class Library:
         cols = ", ".join(f"{k} = ?" for k in fields)
         with self.conn:
             self.conn.execute(f"UPDATE models SET {cols} WHERE path = ?", (*fields.values(), path))
+
+
+def normalize_folder(path):
+    """A folder path in the platform's normal form: absolute, no trailing separator, and on Windows
+    with backslashes (folder pickers and drag and drop hand over forward slashes)."""
+    return os.path.normpath(os.path.abspath(str(path)))
 
 
 def _under_any(dirs):

@@ -2,7 +2,6 @@
 
 import html
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -70,7 +69,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from hoardling import __version__
+from hoardling import __version__, desktop
 from hoardling.indexer import IndexThread
 from hoardling.library import SORTS, AvailabilityThread, Library, ScanThread
 from hoardling.loader import mesh_stats
@@ -98,14 +97,7 @@ UNAVAILABLE_GREY = QColor("#9a9aa2")
 AVAILABILITY_CHECK_MS = 15_000  # how often to look for folders coming and going (network shares, drives)
 
 
-def mount_roots():
-    """Folders where removable drives and network shares appear when they connect."""
-    if sys.platform == "darwin":
-        return ["/Volumes"]
-    if sys.platform.startswith("linux"):
-        user = os.environ.get("USER", "")
-        return ["/media", f"/media/{user}", f"/run/media/{user}", "/mnt"]
-    return []  # Windows: drive letters are found by the periodic check
+DRIVE_POLL_MS = 2_000  # Windows: how often to look at the drive letters (cheap: no disk access)
 
 
 def human_size(n):
@@ -162,14 +154,6 @@ def format_dims(row):
         return "…"
     return f"{row['dx']:.1f} × {row['dy']:.1f} × {row['dz']:.1f} mm"
 
-
-def reveal_in_file_manager(path):
-    if sys.platform == "darwin":
-        subprocess.run(["open", "-R", path])
-    elif sys.platform == "win32":
-        subprocess.run(["explorer", "/select,", path])
-    else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
 
 class ModelTable(QAbstractTableModel):
@@ -489,7 +473,7 @@ class DetailsPanel(QWidget):
         self.meta.setStyleSheet("color: #6b6b75;")
         self.tags = TagEditor()
         self.favorite = QCheckBox("★ Favorite")
-        self.reveal = QPushButton("Show in Finder" if sys.platform == "darwin" else "Show in folder")
+        self.reveal = QPushButton(f"Show in {desktop.FILE_MANAGER}")
         self.open = QPushButton("Open in slicer / default app")
 
         form = QFormLayout()
@@ -599,13 +583,19 @@ class MainWindow(QMainWindow):
         self.status_timer.start()
 
         # Notice drives and shares connecting and disconnecting, and rescan folders that come back.
-        self.mount_watcher = QFileSystemWatcher([p for p in mount_roots() if os.path.isdir(p)], self)
+        self.mount_watcher = QFileSystemWatcher([p for p in desktop.mount_roots() if os.path.isdir(p)], self)
         self.mount_settle_timer = QTimer(self, singleShot=True, interval=2000)  # give a new drive time to mount
         self.mount_watcher.directoryChanged.connect(lambda *_: self.mount_settle_timer.start())
         self.mount_settle_timer.timeout.connect(self.check_folders)
         self.availability_timer = QTimer(self, interval=AVAILABILITY_CHECK_MS)
         self.availability_timer.timeout.connect(self.check_folders)
         self.availability_timer.start()
+        # Windows: drive letters appearing or disappearing (USB drives, mapped network drives).
+        self._drives = desktop.drives_signature()
+        self.drive_poll_timer = QTimer(self, interval=DRIVE_POLL_MS)
+        self.drive_poll_timer.timeout.connect(self._poll_drives)
+        if self._drives is not None:
+            self.drive_poll_timer.start()
 
         settings = QSettings()
         if settings.value("geometry"):
@@ -708,7 +698,7 @@ class MainWindow(QMainWindow):
         self.grid.setWordWrap(True)
         self.grid.setSpacing(6)
 
-        # Finder-style list. It shares the grid's selection, so switching views keeps the selected model.
+        # File-browser-style list. It shares the grid's selection, so switching views keeps the selected model.
         self.list = QTreeView()
         self.list.setModel(self.models)
         self.list.setSelectionModel(self.grid.selectionModel())
@@ -747,7 +737,7 @@ class MainWindow(QMainWindow):
         self.details.tags.tagClicked.connect(self.search.setText)
         self.details.tags.set_completions(self.library.all_tags())
         self.details.favorite.toggled.connect(self._save_favorite)
-        self.details.reveal.clicked.connect(lambda: self.details.row and reveal_in_file_manager(self.details.row["path"]))
+        self.details.reveal.clicked.connect(lambda: self.details.row and desktop.reveal(self.details.row["path"]))
         self.details.open.clicked.connect(self._open_current)
 
         self.right_split = QSplitter(Qt.Orientation.Vertical)
@@ -774,7 +764,7 @@ class MainWindow(QMainWindow):
             "QMenuBar::item { padding: 4px 10px; border-radius: 4px; background: transparent; }"
             "QMenuBar::item:selected, QMenuBar::item:pressed { background: rgba(127, 127, 127, 0.18); }"
         )
-        finder = "Finder" if sys.platform == "darwin" else "Folder"
+        finder = desktop.FILE_MANAGER
 
         def action(menu, text, slot, shortcut=None):
             act = menu.addAction(text, slot)
@@ -809,7 +799,7 @@ class MainWindow(QMainWindow):
         action(
             edit_menu,
             f"Show Backup in {finder}",
-            lambda: self.library.backup_path.exists() and reveal_in_file_manager(str(self.library.backup_path)),
+            lambda: self.library.backup_path.exists() and desktop.reveal(str(self.library.backup_path)),
         )
         edit_menu.aboutToShow.connect(self._update_model_actions)
         file_menu.aboutToShow.connect(self._update_model_actions)
@@ -861,7 +851,7 @@ class MainWindow(QMainWindow):
         for act in self.model_actions:
             act.setEnabled(row is not None)
         connected = row is not None and row["folder"] not in self.unavailable
-        for act in self.model_actions[:2]:  # open, show in Finder
+        for act in self.model_actions[:2]:  # open, show in the file browser
             act.setEnabled(connected)
         self.favorite_action.setText("Remove from &Favorites" if row and row["favorite"] else "Add to &Favorites")
 
@@ -882,7 +872,7 @@ class MainWindow(QMainWindow):
     def _reveal_current(self):
         row = self.details.row
         if row and row["folder"] not in self.unavailable:
-            reveal_in_file_manager(row["path"])
+            desktop.reveal(row["path"])
 
     def _show_shortcuts(self):
         lines = []
@@ -950,7 +940,7 @@ class MainWindow(QMainWindow):
             self.add_folder(folder)
 
     def add_folder(self, folder):
-        self.library.add_folder(folder)
+        folder = self.library.add_folder(folder)  # normalized, e.g. no trailing slash
         self._reload_sidebar()
         self.rescan([folder])
 
@@ -988,6 +978,12 @@ class MainWindow(QMainWindow):
             self.unavailable.add(folder)
             self._reload_sidebar()
             self.refresh()
+
+    def _poll_drives(self):
+        drives = desktop.drives_signature()
+        if drives != self._drives:
+            self._drives = drives
+            self.mount_settle_timer.start()  # check the library folders once the drive has settled
 
     def check_folders(self):
         """Look, off the main thread, for library folders that have come back or gone away."""
@@ -1228,7 +1224,7 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         menu.addAction("Open in slicer / default app", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(row["path"])))
-        menu.addAction(self.details.reveal.text(), lambda: reveal_in_file_manager(row["path"]))
+        menu.addAction(self.details.reveal.text(), lambda: desktop.reveal(row["path"]))
         menu.addAction("Remove from favorites" if row["favorite"] else "★ Add to favorites", lambda: self._toggle_favorite(row))
         menu.addAction("Regenerate preview", lambda: self._regenerate(row))
         menu.exec(view.viewport().mapToGlobal(pos))
@@ -1275,6 +1271,7 @@ class MainWindow(QMainWindow):
         self._closing = True
         self.availability_timer.stop()
         self.mount_settle_timer.stop()
+        self.drive_poll_timer.stop()
         self.indexer.stop()
         self.set_preview(False)
         QSettings().setValue("geometry", self.saveGeometry())
@@ -1291,6 +1288,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    desktop.set_app_identity()
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("Hoardling")
