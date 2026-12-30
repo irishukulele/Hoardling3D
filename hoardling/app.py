@@ -88,6 +88,11 @@ TYPE_FILTERS = {
 }
 ALL_MODELS, FAVORITES = "__all__", "__favorites__"
 ICON_DIR = Path(__file__).parent / "resources"
+
+# "Buy Me a Coffee" (toolbar button and Support menu) opens this Venmo profile in the browser.
+VENMO_USERNAME = "irishukulele"
+COFFEE_URL = f"https://venmo.com/u/{VENMO_USERNAME}"
+COFFEE_TEXT = "☕ Buy Me a Coffee"
 # Thumbnail edge length (points) for each grid size. Thumbnails are rendered at THUMB_SIZE pixels and scaled down.
 GRID_SIZES = {"small": 96, "medium": 160, "large": 256}
 VIEW_MODES = ["list", "small", "medium", "large"]
@@ -741,6 +746,20 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(lambda: self.search_timer.start())
         tb.addWidget(self.search)
 
+        self.coffee_action = QAction(COFFEE_TEXT, self)
+        self.coffee_action.setToolTip("Enjoying Hoardling3D? Buy the maker a coffee on Venmo")
+        self.coffee_action.triggered.connect(self.buy_coffee)
+        self.coffee_button = QToolButton()
+        self.coffee_button.setDefaultAction(self.coffee_action)
+        self.coffee_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.coffee_button.setStyleSheet(
+            "QToolButton { background: #008cff; color: white; font-weight: 600;"
+            " border: none; border-radius: 12px; padding: 4px 12px; margin: 0 6px; }"
+            "QToolButton:hover { background: #0074d4; }"
+            "QToolButton:pressed { background: #005fae; }"
+        )
+        tb.addWidget(self.coffee_button)
+
         self.type_filter = QComboBox()
         self.type_filter.addItems(TYPE_FILTERS)
         self.type_filter.currentTextChanged.connect(self.refresh)
@@ -915,6 +934,10 @@ class MainWindow(QMainWindow):
         self.models.use_titles = self.details.use_titles = self.titles_action.isChecked()
         self.titles_action.toggled.connect(self._set_use_titles)
 
+        # Support
+        support_menu = bar.addMenu("&Support")
+        support_menu.addAction(self.coffee_action)
+
         # Help
         help_menu = bar.addMenu("&Help")
         action(help_menu, "&Keyboard Shortcuts", self._show_shortcuts, "F1")
@@ -936,6 +959,9 @@ class MainWindow(QMainWindow):
             items[text] = act
         items[combo.currentText()].setChecked(True)
         combo.currentTextChanged.connect(lambda t: items[t].setChecked(True))
+
+    def buy_coffee(self):
+        QDesktopServices.openUrl(QUrl(COFFEE_URL))
 
     def _set_use_titles(self, on):
         """Name models by the title inside the file (e.g. "14_Hose_Barb_Coupler") or by file name."""

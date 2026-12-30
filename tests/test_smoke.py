@@ -158,7 +158,12 @@ def run(root):
     print("preview: ok")
 
     # Menu bar and hover text.
-    assert [a.text() for a in w.menuBar().actions()] == ["&File", "&Edit", "&View", "&Help"]
+    assert [a.text() for a in w.menuBar().actions()] == ["&File", "&Edit", "&View", "&Support", "&Help"]
+    opened = []
+    app_module.QDesktopServices.openUrl = lambda url: opened.append(url.toString())
+    w.coffee_button.click()
+    w.menuBar().actions()[3].menu().actions()[0].trigger()
+    assert opened == [app_module.COFFEE_URL] * 2, opened
     plain = next(i for i, r in enumerate(w.models.rows) if r["name"] == "plain_clip")  # no title inside
     tip = lambda: w.models.data(w.models.index(plain, 0), Qt.ItemDataRole.ToolTipRole)  # noqa: E731
     assert "\n" not in tip()
