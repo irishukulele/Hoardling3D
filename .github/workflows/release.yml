@@ -1,0 +1,41 @@
+# Versioning: works out the next version from the commit messages pushed to main, then updates
+# __version__ and CHANGELOG.md, tags the release and publishes it on GitHub. Settings are in
+# pyproject.toml; commit message rules are in CONTRIBUTING.md.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time, and never cancel one halfway through.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # push the version commit and tag, and create the GitHub Release
+    steps:
+      # Actions are pinned to exact commits, so a changed tag upstream can't change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # the whole history and its tags, to find the last version
+          ref: ${{ github.ref_name }}
+
+      # If more commits arrived while this run waited, release only what triggered it.
+      - name: Release the pushed commit
+        run: git reset --hard ${{ github.sha }}
+
+      - name: Work out the version and publish it
+        uses: python-semantic-release/python-semantic-release@b700dbeb1f431a0fcc30a79f3f0869407fe07278  # v10.7.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          git_committer_name: github-actions[bot]
+          git_committer_email: 41898282+github-actions[bot]@users.noreply.github.com

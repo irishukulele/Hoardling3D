@@ -98,6 +98,14 @@ Your model files are never modified. The app only reads them.
 | Thumbnail cache | `~/Library/Caches/Hoardling/Hoardling3D/` | `%LOCALAPPDATA%\Hoardling\Hoardling3D\cache\` |
 | Settings (window size, view, columns) | `~/Library/Preferences/com.hoardling.Hoardling3D.plist` | Registry: `HKEY_CURRENT_USER\Software\Hoardling\Hoardling3D` |
 
+## Versions
+
+Hoardling3D uses [semantic versioning](https://semver.org/): the version (shown in the status bar and
+**Help → About**) goes up 0.1.0 → 0.1.1 for fixes and 0.1.0 → 0.2.0 for new features. Each version is
+tagged and listed under [Releases](https://github.com/irishukulele/Hoardling3D/releases), and
+[CHANGELOG.md](CHANGELOG.md) says what changed. New versions are made automatically from commit messages;
+see [CONTRIBUTING.md](CONTRIBUTING.md#commit-messages).
+
 ## License
 
 Hoardling3D is **source-available** under the [PolyForm Shield License 1.0.0](LICENSE.md). Copyright (c) 2026 Jim Callahan.
@@ -132,3 +140,5 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `tests/test_smoke.py` | Offscreen smoke test |
 | `LICENSE.md`, `CONTRIBUTING.md` | The license (PolyForm Shield 1.0.0) and how to contribute |
 | `.github/workflows/tests.yml` | Runs the smoke test on Windows, macOS and Linux |
+| `.github/workflows/release.yml`, `pyproject.toml` | Versioning: works out each new version from commit messages, updates `CHANGELOG.md`, tags it and publishes a GitHub Release |
+| `CHANGELOG.md` | What changed in each version |
