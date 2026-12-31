@@ -1,9 +1,14 @@
 """The model catalog: library folders, indexed files, tags and favorites, stored in SQLite."""
 
+import gc
 import os
+import re
+import shutil
 import sqlite3
 import time
+import unicodedata
 from pathlib import Path
+from urllib.parse import quote
 
 from PySide6.QtCore import QThread, Signal
 
@@ -52,8 +57,9 @@ CREATE INDEX IF NOT EXISTS model_docs_doc ON model_docs(doc_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS model_fts USING fts5(words, meta, tokenize = 'unicode61 remove_diacritics 2');
 CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
 
--- Tags and favorites restored from the backup for models not in the library yet (e.g. on a drive
--- that is not connected). Applied when those models are scanned again.
+-- Tags and favorites of files that are not in the library: ones that a scan found missing, and ones restored
+-- from the backup that are not scanned yet. Applied if a file appears at that path; the tag manager lists them,
+-- and can move them to another file.
 CREATE TABLE IF NOT EXISTS pending_restore (
     path TEXT PRIMARY KEY,
     tags TEXT NOT NULL,
@@ -71,6 +77,19 @@ END;
 """
 
 BACKUP_NAME = "library-backup.sqlite3"
+BACKUPS_PER_DAY, BACKUP_DAYS = 3, 3
+EDITS_PER_BACKUP = 25  # single tag and favorite edits
+SECOND_FOLDER = "Hoardling3D backups"  # made inside the second location
+HISTORY_NAME = "%Y-%m-%d %H.%M.%S.sqlite3"
+HISTORY_DAY = len("2027-01-01")
+_HISTORY_FILE = re.compile(r"\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d\.sqlite3")
+MARKED = "(tags != '' OR favorite = 1)"
+BACKUP_SCHEMA = """
+CREATE TABLE info (reason TEXT NOT NULL);
+CREATE TABLE folders (path TEXT PRIMARY KEY);
+CREATE TABLE models (path TEXT PRIMARY KEY, tags TEXT NOT NULL, favorite INTEGER NOT NULL, size INTEGER, mtime REAL);
+CREATE TABLE pending_restore (path TEXT PRIMARY KEY, tags TEXT NOT NULL, favorite INTEGER NOT NULL, size INTEGER, mtime REAL);
+"""
 USER_DATA_FIELDS = {"tags", "favorite"}
 
 
@@ -83,6 +102,13 @@ MODEL_COLUMNS = {
     "meta": "TEXT NOT NULL DEFAULT ''",  # text embedded in the model file
     "indexed": "TEXT",  # "size|mtime" of the version whose metadata is indexed
     "title": "TEXT NOT NULL DEFAULT ''",  # the model's own name from inside the file, if it has one
+}
+
+# The same for pending_restore: what the file was like, to recognize it elsewhere.
+PENDING_COLUMNS = {
+    "size": "INTEGER",
+    "mtime": "REAL",
+    "last_id": "INTEGER",  # the newest models.id before the scan that missed it; files added since are higher
 }
 
 # The name a model is shown and sorted by: its own title when it has one, otherwise its file name. A title that
@@ -101,18 +127,187 @@ SORTS = {
 }
 
 
+def split_tags(text):
+    """Tags from comma-separated text, trimmed, without empties or case-insensitive repeats."""
+    seen, tags = set(), []
+    for tag in (t.strip() for t in text.split(",")):
+        if tag and tag.lower() not in seen:
+            seen.add(tag.lower())
+            tags.append(tag)
+    return tags
+
+
+def tag_query(tag):
+    """Search text that finds exactly the models with this tag."""
+    return 'tag:"' + tag.replace('"', '""') + '"'
+
+
+def _has_tag(tags, wanted):
+    return wanted in (t.strip().lower() for t in tags.split(","))
+
+
+# Search text is words, and tag:PETG or tag:"two words" (a quote inside is doubled) for one exact tag.
+_SEARCH_PART = re.compile(r'''tag:"(?P<quoted>(?:[^"]|"")+)"(?=\s|$)|tag:(?P<tag>[^\s"]\S*)|(?P<word>\S+)''', re.IGNORECASE)
+
+
+def _read_state(conn):
+    """The folders, and {path: (tags, favorite, size, mtime)} of every file with tags or a favorite, missing ones too."""
+    folders = list(dict.fromkeys(normalize_folder(r[0]) for r in conn.execute("SELECT path FROM folders ORDER BY path")))
+    marks = {}
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(pending_restore)")}
+    if columns:
+        version = "size, mtime" if "size" in columns else "NULL, NULL"
+        marks = {r[0]: tuple(r)[1:] for r in conn.execute(f"SELECT path, tags, favorite, {version} FROM pending_restore")}
+    marks |= {r[0]: tuple(r)[1:] for r in conn.execute(f"SELECT path, tags, favorite, size, mtime FROM models WHERE {MARKED}")}
+    return {"folders": folders, "marks": marks}
+
+
+def history_files(folder):
+    """The history's backups in a folder, oldest first. Only files named the way save_history does."""
+    try:
+        return sorted(p for p in Path(folder).iterdir() if _HISTORY_FILE.fullmatch(p.name))
+    except OSError:
+        return []
+
+
+def find_backups(folder):
+    """Backups in any folder, or up to two folders down in it, such as a second location."""
+    files = [p for pattern in ("*.sqlite3", "*/*.sqlite3", "*/*/*.sqlite3") for p in Path(folder).glob(pattern)]
+    return [p for p in files if _HISTORY_FILE.fullmatch(p.name) or p.name == BACKUP_NAME]
+
+
+def prune_history(folder, keep=None):
+    """Keep the latest BACKUPS_PER_DAY of each of the latest BACKUP_DAYS days that have any, and `keep`."""
+    days = {}
+    for file in history_files(folder):
+        days.setdefault(file.name[:HISTORY_DAY], []).append(file)
+    wanted = {file for day in sorted(days)[-BACKUP_DAYS:] for file in days[day][-BACKUPS_PER_DAY:]} | {keep}
+    for file in (f for files in days.values() for f in files if f not in wanted):
+        try:
+            file.unlink()
+        except OSError as e:
+            print(f"Hoardling: could not remove an old backup: {e}")
+
+
+def copy_history(source, parent, name):
+    """Copy the history to parent/SECOND_FOLDER/name, and keep as many there. Raises OSError if that can't be done, e.g.
+    because it is on a drive that is not connected; `parent` itself is never made."""
+    if not os.path.isdir(parent):
+        raise FileNotFoundError(parent)
+    target = Path(parent) / SECOND_FOLDER / name
+    target.mkdir(parents=True, exist_ok=True)
+    have = {p.name for p in history_files(target)}
+    for file in history_files(source):
+        if file.name not in have:
+            part = target / f"{file.name}.part"
+            shutil.copyfile(file, part)
+            os.replace(part, target / file.name)
+    prune_history(target)
+
+
+def read_backup(path):
+    """A backup's contents, or None if it can't be read. Also reads the whole-library copies older versions made."""
+    try:
+        src = sqlite3.connect(f"file:{quote(path.as_posix())}?mode=ro", uri=True)
+        try:
+            state = _read_state(src)
+            has_info = src.execute("SELECT 1 FROM sqlite_master WHERE name = 'info'").fetchone()
+            state["reason"] = src.execute("SELECT reason FROM info").fetchone()[0] if has_info else "Before the latest change"
+        finally:
+            src.close()
+    except (sqlite3.Error, TypeError):
+        return None
+    return state
+
+
+def describe_backups(files, now):
+    """The backups in these files that can be read, newest first, compared with the library's state `now`: "restored" are
+    the paths whose tags or favorite would change to the backup's, "cleared" those that had none then."""
+    found = []
+    for path in files:
+        state = read_backup(path)
+        if state is None:
+            continue
+        if path.name == BACKUP_NAME:
+            if any(_same_state(other, state) for other in found[-1:]):
+                continue  # the newest one in the history has it already
+            state["when"] = path.stat().st_mtime
+        else:
+            state["when"] = time.mktime(time.strptime(path.name, HISTORY_NAME))
+        state["path"], state["tagged"] = path, len(state["marks"])
+        state["restored"], state["cleared"] = _compare(state["marks"], now["marks"])
+        state["folders_missing"] = [f for f in state["folders"] if f not in now["folders"]]
+        found.append(state)
+    return sorted(found, key=lambda b: b["when"], reverse=True)
+
+
+def is_damaged(db_path, thorough=False):
+    """Whether the library file is damaged. Being locked, unreadable or missing isn't damage. `thorough` reads all of it."""
+    db_path = Path(db_path)
+    if not db_path.exists():
+        return False
+    if db_path.stat().st_size == 0:
+        return True
+    try:
+        library = Library(db_path)
+        try:
+            library._state()
+            return thorough and library.conn.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok"
+        finally:
+            library.conn.close()
+    except sqlite3.DatabaseError as e:
+        damaged = (getattr(e, "sqlite_errorcode", 0) & 0xFF) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    gc.collect()  # the error can hold on to a query, and that keeps the file open
+    return damaged
+
+
+def set_aside(db_path):
+    """Move a damaged library out of the way, into a folder beside it, which is returned."""
+    db_path = Path(db_path)
+    folder = db_path.with_name(time.strftime("damaged library %Y-%m-%d %H.%M.%S"))
+    folder.mkdir()
+    for name in (db_path.name, f"{db_path.name}-wal", f"{db_path.name}-shm"):  # the first may be the only one
+        if db_path.with_name(name).exists():
+            os.replace(db_path.with_name(name), folder / name)
+    return folder
+
+
+def _compare(then, now):
+    """(paths whose tags or favorite then differ from now, paths that have some now but had none then)"""
+    return [p for p, m in then.items() if p not in now or now[p][:2] != m[:2]], [p for p in now if p not in then]
+
+
+def _same_state(a, b):
+    return set(a["folders"]) == set(b["folders"]) and not any(_compare(a["marks"], b["marks"]))
+
+
 class Library:
     def __init__(self, db_path):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.db_path = Path(db_path)
         self.backup_path = self.db_path.with_name(BACKUP_NAME)
+        self.history_dir = self.db_path.with_name("backups")
+        self._edits = 0  # changes since the history was last added to
+        self.history_saved = lambda: None  # called after a backup is added to the history
         self.conn = sqlite3.connect(str(db_path), timeout=30)
+        try:
+            self._open()
+        except BaseException:
+            self.conn.close()  # Windows can't move or delete a file that is still open
+            raise
+
+    def _open(self):
         self.conn.row_factory = sqlite3.Row
+        self.conn.create_function("has_tag", 2, _has_tag, deterministic=True)
         # WAL lets the background indexer write while the window reads.
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA)
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(models)")}
+        have_pending = {r["name"] for r in self.conn.execute("PRAGMA table_info(pending_restore)")}
         with self.conn:
+            for column, decl in PENDING_COLUMNS.items():
+                if column not in have_pending:
+                    self.conn.execute(f"ALTER TABLE pending_restore ADD COLUMN {column} {decl}")
             for column, decl in MODEL_COLUMNS.items():
                 if column not in have:
                     self.conn.execute(f"ALTER TABLE models ADD COLUMN {column} {decl}")
@@ -145,63 +340,109 @@ class Library:
 
     # ---- backup ----
 
-    def backup(self):
-        """Copy the whole database to the backup file. Called before each change to folders, tags or favorites,
-        so the backup is always the library as it was just before the latest change."""
-        tmp = self.backup_path.with_suffix(".tmp")
+    # Backups hold the folders, tags and favorites, not the search index, which scans make again. There are two kinds:
+    # * library-backup.sqlite3: the library just before the latest change, whatever it was.
+    # * backups/: a history, saved when the app opens and before each big change. It keeps the latest BACKUPS_PER_DAY
+    #   of each day, for the latest BACKUP_DAYS days that have any.
+
+    def backup(self, reason=None):
+        """Save the library as it is, before a change. Give a reason to add it to the history too; small changes, made
+        without one, are added after every EDITS_PER_BACKUP of them."""
+        self._write_backup(self.backup_path, reason or "Before the latest change")
+        self._edits += 1
+        if reason or self._edits >= EDITS_PER_BACKUP:
+            self.save_history(reason or f"While editing ({self._edits} changes)")
+
+    def save_history(self, reason):
+        """Add the library as it is to the history, unless the newest backup there is already the same: that would
+        only push out an older, different one."""
+        self._edits = 0
+        now, files = self._state(), self._history_files()
+        newest = read_backup(files[-1]) if files else None
+        if (newest and _same_state(newest, now)) or not (now["folders"] or now["marks"]):
+            return
+        self.history_dir.mkdir(exist_ok=True)
+        stamp = time.time()
+        if files:  # later than the newest, also when several are made within a second
+            last = time.mktime(time.strptime(files[-1].name, HISTORY_NAME))
+            if last < stamp + 60:  # not if the clock was wrong then
+                stamp = max(stamp, last + 1)
+        while (path := self.history_dir / time.strftime(HISTORY_NAME, time.localtime(stamp))).exists():
+            stamp += 1
+        if not self._write_backup(path, reason):
+            return
+        prune_history(self.history_dir, keep=path)
+        self.history_saved()
+
+    def _history_files(self):
+        return history_files(self.history_dir)
+
+    def _write_backup(self, path, reason):
+        tmp = path.with_suffix(".tmp")
         try:
+            tmp.unlink(missing_ok=True)
             dest = sqlite3.connect(str(tmp))
             try:
-                self.conn.backup(dest)
+                dest.executescript(BACKUP_SCHEMA)
+                with dest:
+                    dest.execute("INSERT INTO info VALUES (?)", (reason,))
+                    dest.executemany("INSERT INTO folders VALUES (?)", [(f,) for f in self.folders()])
+                    for table, where in (("models", f"WHERE {MARKED}"), ("pending_restore", "")):
+                        rows = self.conn.execute(f"SELECT path, tags, favorite, size, mtime FROM {table} {where}")
+                        dest.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?)", [tuple(r) for r in rows])
             finally:
                 dest.close()
-            os.replace(tmp, self.backup_path)
+            os.replace(tmp, path)
+            for left in ("-wal", "-shm"):  # beside backups made by versions up to 0.3.0
+                path.with_name(path.name + left).unlink(missing_ok=True)
+            return True
         except (OSError, sqlite3.Error) as e:
             print(f"Hoardling: could not back up the library: {e}")
+            return False
 
-    def backup_summary(self):
-        """(when it was made, folders, tagged or favorite models) for the backup, or None if there is none."""
-        if not self.backup_path.exists():
+    def _state(self):
+        return _read_state(self.conn)
+
+    def backups(self):
+        """The backups to choose from, newest first; see describe_backups."""
+        return describe_backups([*self._history_files(), self.backup_path], self._state())
+
+    def backups_in(self, folder):
+        return describe_backups(find_backups(folder), self._state())
+
+    def restore_from_backup(self, path=None, exact=False, backup_first=True):
+        """Put back a backup's folders, tags and favorites (the one before the latest change by default).
+
+        With `exact`, tags and favorites that weren't there then are removed; otherwise nothing is cleared. Tags for
+        files not in the library right now are kept and applied when they are next scanned. The current library is
+        backed up first, so a restore can itself be undone.
+        Returns (folders added, models updated, models waiting to be scanned), or None if it can't be read."""
+        state = read_backup(path or self.backup_path)
+        if state is None:
             return None
-        try:
-            src = sqlite3.connect(f"file:{self.backup_path.as_posix()}?mode=ro", uri=True)
-            try:
-                folders = src.execute("SELECT COUNT(*) FROM folders").fetchone()[0]
-                marked = src.execute("SELECT COUNT(*) FROM models WHERE tags != '' OR favorite = 1").fetchone()[0]
-            finally:
-                src.close()
-        except sqlite3.Error:
-            return None
-        return time.localtime(self.backup_path.stat().st_mtime), folders, marked
-
-    def restore_from_backup(self):
-        """Merge the backup's folders, tags and favorites into the library.
-
-        Models with tags or a favorite in the backup get those back; nothing else is cleared. Tags for
-        models not in the library right now are kept and applied when they are next scanned. The current
-        library is backed up first, so a restore can itself be undone by restoring again.
-        Returns (folders added, models updated, models waiting to be scanned)."""
-        src = sqlite3.connect(f"file:{self.backup_path.as_posix()}?mode=ro", uri=True)
-        try:
-            folders = list(dict.fromkeys(normalize_folder(r[0]) for r in src.execute("SELECT path FROM folders")))
-            marked = src.execute("SELECT path, tags, favorite FROM models WHERE tags != '' OR favorite = 1").fetchall()
-        finally:
-            src.close()
-        self.backup()
+        if backup_first:
+            self.backup("Before restoring")
         have = set(self.folders())
-        added = [f for f in folders if f not in have]
+        added = [f for f in state["folders"] if f not in have]
+        restored, cleared = _compare(state["marks"], self._state()["marks"])
         updated = waiting = 0
         with self.conn:
             self.conn.executemany("INSERT OR IGNORE INTO folders(path) VALUES (?)", [(f,) for f in added])
-            for path, tags, favorite in marked:
-                cur = self.conn.execute("UPDATE models SET tags = ?, favorite = ? WHERE path = ?", (tags, favorite, path))
+            for file in restored:
+                tags, favorite, size, mtime = state["marks"][file]
+                cur = self.conn.execute("UPDATE models SET tags = ?, favorite = ? WHERE path = ?", (tags, favorite, file))
                 if cur.rowcount:
                     updated += 1
                 else:
                     waiting += 1
                     self.conn.execute(
-                        "INSERT OR REPLACE INTO pending_restore(path, tags, favorite) VALUES (?, ?, ?)", (path, tags, favorite)
+                        "INSERT OR REPLACE INTO pending_restore(path, tags, favorite, size, mtime) VALUES (?, ?, ?, ?, ?)",
+                        (file, tags, favorite, size, mtime),
                     )
+            if exact:
+                for file in cleared:
+                    updated += self.conn.execute("UPDATE models SET tags = '', favorite = 0 WHERE path = ?", (file,)).rowcount
+                    self.conn.execute("DELETE FROM pending_restore WHERE path = ?", (file,))
         return added, updated, waiting
 
     # ---- folders ----
@@ -216,12 +457,17 @@ class Library:
 
     def remove_folders(self, paths):
         """Remove library folders, with their models' tags. One backup covers them all, so Restore brings all back."""
-        self.backup()
+        self.backup("Before removing a folder")
         with self.conn:
             for path in paths:
                 self.conn.execute("DELETE FROM folders WHERE path = ?", (path,))
                 self.conn.execute("DELETE FROM models WHERE folder = ?", (path,))
                 self.conn.execute("DELETE FROM docs WHERE folder = ?", (path,))
+            removed, kept = _under_any(paths), _under_any(self.folders())
+            self.conn.executemany(
+                "DELETE FROM pending_restore WHERE path = ?",
+                [(p,) for p in self.missing_paths() if removed(p) and not kept(p)],
+            )
 
     def sync_folder(self, folder, files, docs=(), unreadable=()):
         """Make the index for one folder match `files` and `docs` [(path, size, mtime)]. Keeps tags of unchanged
@@ -231,7 +477,8 @@ class Library:
         keep = _under_any(unreadable)
         gone = [p for p in existing if p not in seen and not keep(p)]
         if gone:
-            self.backup()  # removing models drops their tags; keep a copy first
+            self.backup()
+        last_id = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM models").fetchone()[0]
         with self.conn:
             for path, size, mtime in files:
                 old = existing.get(path)
@@ -246,6 +493,11 @@ class Library:
                         "UPDATE models SET size = ?, mtime = ?, dx = NULL, dy = NULL, dz = NULL, tris = NULL WHERE path = ?",
                         (size, mtime, path),
                     )
+            self.conn.executemany(  # remember the tags of files that are gone; they may only have moved
+                """INSERT OR REPLACE INTO pending_restore(path, tags, favorite, size, mtime, last_id)
+                   SELECT path, tags, favorite, size, mtime, ? FROM models WHERE path = ? AND (tags != '' OR favorite = 1)""",
+                [(last_id, p) for p in gone],
+            )
             self.conn.executemany("DELETE FROM models WHERE path = ?", [(p,) for p in gone])
             self._apply_pending_restore(folder)
             self._sync_docs(folder, docs, keep)
@@ -319,7 +571,8 @@ class Library:
         )
 
     def search(self, text="", ext=None, folder=None, favorites=False, sort="Name", titles=True):
-        """Every word in `text` must match the model, either directly or through a document.
+        """Every word in `text` must match the model, either directly or through a document. tag:PETG or
+        tag:"two words" matches models with exactly that tag.
 
         Directly: anywhere in its file name, title, tags or path, or as the start of a word in its embedded metadata.
         Through a document: as the start of a word in a README or PDF that describes it. A document is
@@ -328,7 +581,12 @@ class Library:
         name of any one of them.
         """
         sql, args = [f"SELECT {MODEL_FIELDS} FROM models WHERE 1"], []
-        for word in text.split():
+        for part in _SEARCH_PART.finditer(text):
+            tag, word = part["tag"] or (part["quoted"] or "").replace('""', '"'), part["word"]
+            if tag:
+                sql.append("AND has_tag(tags, ?)")
+                args.append(tag.strip().lower())
+                continue
             like = f"%{word}%"
             query = fts_query(word)
             direct = "{m}name LIKE ? OR {m}title LIKE ? OR {m}tags LIKE ? OR {m}path LIKE ?"
@@ -367,14 +625,113 @@ class Library:
 
     def all_tags(self):
         """Every tag in the library, most used first, for suggestions."""
+        return [tag for tag, count in self.tag_counts() if count]
+
+    def tag_counts(self):
+        """[(tag, models with it)], most used first. Tags that only missing files have count 0."""
         counts, spelling = {}, {}
-        for (text,) in self.conn.execute("SELECT tags FROM models WHERE tags != ''"):
-            for tag in (t.strip() for t in text.split(",")):
-                if tag:
+        for table, one in (("models", 1), ("pending_restore", 0)):
+            for (text,) in self.conn.execute(f"SELECT tags FROM {table} WHERE tags != ''"):
+                for tag in split_tags(text):
                     key = tag.lower()
-                    counts[key] = counts.get(key, 0) + 1
+                    counts[key] = counts.get(key, 0) + one
                     spelling.setdefault(key, tag)
-        return [spelling[k] for k in sorted(counts, key=lambda k: (-counts[k], k))]
+        return [(spelling[k], counts[k]) for k in sorted(counts, key=lambda k: (-counts[k], k))]
+
+    def count_tagged(self, tags):
+        """Models with at least one of these tags."""
+        wanted = {t.lower() for t in tags}
+        rows = self.conn.execute("SELECT tags FROM models WHERE tags != ''")
+        return sum(any(t.lower() in wanted for t in split_tags(text)) for (text,) in rows)
+
+    def replace_tags(self, old, new):
+        """Turn every one of the tags `old` into `new`, or remove them if it is None, on models and missing files."""
+        self.backup("Before changing tags in Manage Tags")
+        old = {t.lower() for t in old}
+        with self.conn:
+            for table in ("models", "pending_restore"):
+                changes = []
+                for path, text in self.conn.execute(f"SELECT path, tags FROM {table} WHERE tags != ''"):
+                    tags = split_tags(text)
+                    if not any(t.lower() in old for t in tags):
+                        continue
+                    kept = [new if t.lower() in old else t for t in tags]
+                    changes.append((", ".join(split_tags(",".join(t for t in kept if t))), path))
+                self.conn.executemany(f"UPDATE {table} SET tags = ? WHERE path = ?", changes)
+            self.conn.execute("DELETE FROM pending_restore WHERE tags = '' AND favorite = 0")
+
+    # ---- missing files ----
+
+    def missing_paths(self):
+        return [r[0] for r in self.conn.execute("SELECT path FROM pending_restore")]
+
+    def missing(self):
+        """Files with tags or a favorite that are not in the library, as dicts, with the file each one probably is now
+        as "match" (None if there is no such file, or more than one)."""
+        rows = [dict(r) for r in self.conn.execute("SELECT * FROM pending_restore ORDER BY path COLLATE NOCASE")]
+        if not rows:
+            return rows
+        by_name, by_version = {}, {}
+        for m in self.conn.execute("SELECT id, path, name, ext, size, mtime FROM models"):
+            by_name.setdefault((m["name"].lower(), m["ext"]), []).append(m)
+            by_version.setdefault((m["ext"], m["size"], m["mtime"]), []).append(m)
+        for row in rows:
+            p = Path(row["path"])
+            ext = p.suffix.lower().lstrip(".")
+            # Moved: the same name and size.
+            found = [m for m in by_name.get((p.stem.lower(), ext), []) if row["size"] in (None, m["size"])]
+            if not found and row["last_id"] is not None:
+                # Renamed: the same size and date, and new since. Files from one download can share both.
+                found = [m for m in by_version.get((ext, row["size"], row["mtime"]), []) if m["id"] > row["last_id"]]
+            row["match"] = found[0]["path"] if len(found) == 1 else None
+        return rows
+
+    def relink(self, pairs):
+        """Move tags and favorites from missing files to files in the library: [(missing path, new path)]. They are
+        added to any the file already has."""
+        self.backup("Before relinking files")
+        with self.conn:
+            for old, new in pairs:
+                source = self.conn.execute("SELECT tags, favorite FROM pending_restore WHERE path = ?", (old,)).fetchone()
+                target = self.conn.execute("SELECT tags, favorite FROM models WHERE path = ?", (new,)).fetchone()
+                if source and target:
+                    tags = ", ".join(split_tags(f"{target['tags']},{source['tags']}"))
+                    self.conn.execute(
+                        "UPDATE models SET tags = ?, favorite = ? WHERE path = ?",
+                        (tags, max(target["favorite"], source["favorite"]), new),
+                    )
+                    self.conn.execute("DELETE FROM pending_restore WHERE path = ?", (old,))
+
+    def locate(self, path):
+        """(path as a scan stores it, the library folder it is in or None) for a file chosen in a file dialog."""
+        path = normalize_folder(path)
+        folder = max((f for f in self.folders() if _under_any([f])(path)), key=len, default=None)
+        return _as_on_disk(path, folder or os.path.dirname(path)), folder
+
+    def relink_unscanned(self, old, new, add_folder=None):
+        """Move a missing file's tags to a file that no scan has found yet, which gets them when one does. Also adds a
+        library folder if given, all as one change."""
+        self.backup("Before relinking files")
+        with self.conn:
+            if add_folder:
+                self.conn.execute("INSERT OR IGNORE INTO folders(path) VALUES (?)", (add_folder,))
+            source, target = (
+                self.conn.execute("SELECT * FROM pending_restore WHERE path = ?", (p,)).fetchone() for p in (old, new)
+            )
+            if source and old != new:
+                tags, favorite = source["tags"], source["favorite"]
+                if target:
+                    tags = ", ".join(split_tags(f"{target['tags']},{tags}"))
+                    favorite = max(favorite, target["favorite"])
+                self.conn.execute("DELETE FROM pending_restore WHERE path = ?", (old,))
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO pending_restore(path, tags, favorite) VALUES (?, ?, ?)", (new, tags, favorite)
+                )
+
+    def forget_missing(self, paths):
+        self.backup("Before forgetting missing files")
+        with self.conn:
+            self.conn.executemany("DELETE FROM pending_restore WHERE path = ?", [(p,) for p in paths])
 
     def folder_counts(self):
         """Models per library folder."""
@@ -382,6 +739,22 @@ class Library:
 
     def count(self):
         return self.conn.execute("SELECT COUNT(*) FROM models").fetchone()[0]
+
+    def change_tags(self, paths, add=(), remove=()):
+        """Add and remove tags on several models, leaving their other tags alone."""
+        self.backup(f"Before tagging {len(paths):,} files")
+        gone = {t.lower() for t in remove}
+        with self.conn:
+            for path in paths:
+                row = self.conn.execute("SELECT tags FROM models WHERE path = ?", (path,)).fetchone()
+                if row:
+                    tags = split_tags(",".join([*(t for t in split_tags(row["tags"]) if t.lower() not in gone), *add]))
+                    self.conn.execute("UPDATE models SET tags = ? WHERE path = ?", (", ".join(tags), path))
+
+    def set_favorite(self, paths, favorite):
+        self.backup(f"Before changing {len(paths):,} favorites" if len(paths) > 1 else None)
+        with self.conn:
+            self.conn.executemany("UPDATE models SET favorite = ? WHERE path = ?", [(int(favorite), p) for p in paths])
 
     def update(self, path, **fields):
         if USER_DATA_FIELDS & fields.keys():
@@ -395,6 +768,20 @@ def normalize_folder(path):
     """A folder path in the platform's normal form: absolute, no trailing separator, and on Windows
     with backslashes (folder pickers and drag and drop hand over forward slashes)."""
     return os.path.normpath(os.path.abspath(str(path)))
+
+
+def _as_on_disk(path, folder):
+    """The path with names below `folder` spelled as the disk has them. A Mac's file dialogs can write accented letters
+    in another Unicode form than a scan finds, which would look like a different file."""
+    nfc = lambda name: unicodedata.normalize("NFC", name)  # noqa: E731
+    found = folder
+    for part in Path(path).relative_to(folder).parts:
+        try:
+            names = os.listdir(found)
+        except OSError:
+            names = []
+        found = os.path.join(found, part if part in names else next((n for n in names if nfc(n) == nfc(part)), part))
+    return found
 
 
 def _under_any(dirs):
@@ -463,6 +850,25 @@ class ScanThread(QThread):
                 self.unavailable.emit(folder)
             else:
                 self.scanned.emit(folder, *result)
+
+
+class CopyBackupsThread(QThread):
+    """Copies the backups to the second location off the main thread, as a network drive can be slow or hang."""
+
+    copied = Signal(bool)
+
+    def __init__(self, source, parent_folder, name, parent=None):
+        super().__init__(parent)
+        self.args = source, parent_folder, name
+
+    def run(self):
+        try:
+            copy_history(*self.args)
+        except OSError as e:
+            print(f"Hoardling: could not copy the backups to the second location: {e}")
+            self.copied.emit(False)
+        else:
+            self.copied.emit(True)
 
 
 class AvailabilityThread(QThread):

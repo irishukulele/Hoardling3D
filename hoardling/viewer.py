@@ -62,8 +62,12 @@ class ModelViewer(QWidget):
             self.stack.addWidget(self.plotter.interactor)
 
         buttons = QHBoxLayout()
-        for label, slot in [("Iso", self._iso), ("Front", self._front), ("Top", self._top), ("Side", self._side)]:
+        for label, slot in [
+            ("Iso", self._iso), ("Front", self._front), ("Top", self._top), ("Side", self._side)
+        ]:
             b = QPushButton(label)
+            view = "at an angle" if label == "Iso" else f"from the {label.lower()}"
+            b.setToolTip(f"Look at the model {view}\nDrag to rotate, scroll to zoom, Shift-drag to move it")
             b.clicked.connect(slot)
             buttons.addWidget(b)
         buttons.addStretch()
