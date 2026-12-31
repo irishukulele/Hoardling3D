@@ -5,6 +5,15 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 
 <!-- version list -->
 
+## v0.4.0 (2026-12-31)
+
+### Features
+
+- Add a tag manager, tagging of several models, a backup history and a file type filter
+  ([#3](https://github.com/irishukulele/Hoardling3D/pull/3),
+  [`2ddc842`](https://github.com/irishukulele/Hoardling3D/commit/2ddc842c8cb7b5c8c92dffe06a0fa3566b934db8))
+
+
 ## v0.3.0 (2026-12-31)
 
 ### Documentation
