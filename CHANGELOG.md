@@ -5,6 +5,19 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 
 <!-- version list -->
 
+## v0.3.0 (2026-12-31)
+
+### Documentation
+
+- List the other 0.2.0 changes in the changelog
+  ([`aa74766`](https://github.com/irishukulele/Hoardling3D/commit/aa747664b873638a0ace5902c6bb9b54ad19794c))
+
+### Features
+
+- Add a Settings window ([#2](https://github.com/irishukulele/Hoardling3D/pull/2),
+  [`7bbf8b5`](https://github.com/irishukulele/Hoardling3D/commit/7bbf8b5f9c82de2c971e7eb1fa5910b32d104edb))
+
+
 ## v0.2.0 (2026-12-31)
 
 ### Continuous Integration
