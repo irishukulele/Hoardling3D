@@ -2,6 +2,7 @@
 
 import html
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ from PySide6.QtCore import (
     QLocale,
     QModelIndex,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
     QSettings,
@@ -34,10 +36,13 @@ from PySide6.QtGui import (
     QActionGroup,
     QColor,
     QDesktopServices,
+    QFontDatabase,
+    QFontMetrics,
     QIcon,
     QKeySequence,
     QPainter,
     QPalette,
+    QPen,
     QPixmap,
     QShortcut,
 )
@@ -63,6 +68,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QToolBar,
     QToolButton,
     QTreeView,
@@ -71,6 +79,7 @@ from PySide6.QtWidgets import (
 )
 
 from hoardling import __version__, desktop, feedback
+from hoardling.gcode import GCODE_EXTS
 from hoardling.indexer import IndexThread
 from hoardling.library import SORTS, AvailabilityThread, Library, ScanThread
 from hoardling.loader import mesh_stats
@@ -84,17 +93,23 @@ TYPE_FILTERS = {
     "3MF": ["3mf"],
     "OBJ": ["obj"],
     "STEP": ["step", "stp"],
+    "G-code": ["gcode", "bgcode"],
     "Other": ["ply", "off", "glb", "gltf"],
 }
 ALL_MODELS, FAVORITES = "__all__", "__favorites__"
 ICON_DIR = Path(__file__).parent / "resources"
 # Thumbnail edge length (points) for each grid size. Thumbnails are rendered at THUMB_SIZE pixels and scaled down.
 GRID_SIZES = {"small": 96, "medium": 160, "large": 256}
+# Lines of the name shown under each thumbnail: narrower cells need more, so long G-code names fit.
+NAME_LINES = {"small": 5, "medium": 3, "large": 2}
 VIEW_MODES = ["list", "small", "medium", "large"]
 LIST_ICON_SIZE = 28
 COLUMNS = ["Name", "Dimensions", "Size", "Kind", "Date Modified", "Tags"]
 NAME, DIMS, SIZE, KIND, MODIFIED, TAGS = range(len(COLUMNS))
 UNAVAILABLE_GREY = QColor("#9a9aa2")
+# The file type shown on each thumbnail in the grid.
+BADGE_FILL, BADGE_BORDER, BADGE_TEXT = QColor("#e6e6e9"), QColor("#a0a0a6"), QColor("#4a4a50")
+BADGE_FONT = 11  # pixels
 AVAILABILITY_CHECK_MS = 15_000  # how often to look for folders coming and going (network shares, drives)
 
 
@@ -151,8 +166,85 @@ def _draw_square(side):
 
 
 def display_name(row, titles=True):
-    """A model's own name from inside its file when it has one (and titles are on), else its file name."""
-    return (titles and row.get("title")) or row["name"]
+    """A model's own name from inside its file when it has a distinct one (and titles are on), else its file name."""
+    return row["shown_name"] if titles else row["name"]
+
+
+def breakable(name):
+    """The name with invisible break points after _ - and +, so long file names without spaces can wrap."""
+    return re.sub(r"([_\-+]+)(?=\w)", "\\1\u200b", name)
+
+
+class NameLabel(QLabel):
+    """A label for file names and paths: long ones wrap, and copying leaves out the invisible break points."""
+
+    def __init__(self):
+        super().__init__(wordWrap=True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self._text = ""
+
+    def setText(self, text):
+        self._text = text
+        super().setText(breakable(text))
+
+    def text(self):
+        return self._text
+
+    def select_all(self):
+        self.setSelection(0, len(super().text()))
+
+    def copy(self):
+        QApplication.clipboard().setText(self.selectedText().replace("\u200b", ""))
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Copy) and self.hasSelectedText():
+            self.copy()
+        else:
+            super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        if not self.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse:
+            return super().contextMenuEvent(event)
+        menu = QMenu(self)
+        menu.addAction("Copy", self.copy).setEnabled(self.hasSelectedText())
+        menu.addAction("Select All", self.select_all)
+        menu.exec(event.globalPos())
+
+
+class GridDelegate(QStyledItemDelegate):
+    """Draws grid items with names that wrap at underscores and dashes, all in cells of the same size, and
+    the file type in a small box at the lower right of each thumbnail."""
+
+    cell = QSize()
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        style = option.widget.style() if option.widget else QApplication.style()
+        icon = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, item, option.widget)
+        ext = index.data(Qt.ItemDataRole.UserRole)["ext"]
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font.setPixelSize(BADGE_FONT)
+        text = QFontMetrics(font).size(0, ext)
+        box = QRectF(0, 0, text.width() + 8, text.height() + 2)
+        box.moveBottomRight(QPointF(icon.right() - 1.5, icon.bottom() - 1.5))  # on half points, so the line is crisp
+        painter.save()
+        painter.setFont(font)
+        painter.setPen(QPen(BADGE_BORDER, 1))
+        painter.setBrush(BADGE_FILL)
+        painter.drawRect(box)
+        painter.setPen(BADGE_TEXT)
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, ext)
+        painter.restore()
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.text = breakable(option.text)
+        option.displayAlignment = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+
+    def sizeHint(self, option, index):
+        return self.cell
 
 
 def format_dims(row):
@@ -538,12 +630,12 @@ class DetailsPanel(QWidget):
         self.use_titles = True  # head the panel with the name from inside the file
         self.docs_for = docs_for  # path -> document paths that describe the model
         self.unavailable = unavailable  # library folders that are not connected
-        self.name = QLabel(wordWrap=True)
+        self.name = NameLabel()
         self.name.setStyleSheet("font-size: 16px; font-weight: 600;")
         self.kind, self.size, self.dims, self.tris = QLabel(), QLabel(), QLabel(), QLabel()
-        self.file = QLabel(wordWrap=True)
+        self.file = NameLabel()
         self.file.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.folder = QLabel(wordWrap=True)
+        self.folder = NameLabel()
         self.folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.docs = QLabel(wordWrap=True)
         self.docs.setTextFormat(Qt.TextFormat.RichText)
@@ -605,7 +697,10 @@ class DetailsPanel(QWidget):
         self.kind.setText(row["ext"].upper())
         self.size.setText(human_size(row["size"]))
         self.dims.setText(format_dims(row))
-        self.tris.setText("…" if row.get("tris") is None else f"{row['tris']:,}")
+        if f".{row['ext']}" in GCODE_EXTS:
+            self.tris.setText("—")  # printed lines, not a mesh
+        else:
+            self.tris.setText("…" if row.get("tris") is None else f"{row['tris']:,}")
         self.folder.setText(str(Path(row["path"]).parent) + ("" if connected else "  (not connected)"))
         docs = self.docs_for(row["path"])
         self.docs.setText(
@@ -793,6 +888,7 @@ class MainWindow(QMainWindow):
         self.grid.setUniformItemSizes(True)
         self.grid.setWordWrap(True)
         self.grid.setSpacing(6)
+        self.grid.setItemDelegate(GridDelegate(self.grid))
 
         # File-browser-style list. It shares the grid's selection, so switching views keeps the selected model.
         self.list = QTreeView()
@@ -1027,7 +1123,9 @@ class MainWindow(QMainWindow):
         box.setText(f"<h3>{APP_NAME} {__version__}</h3><p><i>Every maker needs a Hoardling.</i></p>"
                     "<p>Organize, browse, find and view your 3D printing files.</p>"
                     "<p>Copyright © 2026 Jim Callahan.<br>Licensed under the "
-                    f'<a href="{feedback.REPO_URL}/blob/main/LICENSE.md">PolyForm Shield License 1.0.0</a>.</p>')
+                    f'<a href="{feedback.REPO_URL}/blob/main/LICENSE.md">PolyForm Shield License 1.0.0</a>.</p>'
+                    "<p>Binary G-code is read with Prusa's libbgcode, which has its own license (AGPL-3.0): "
+                    f'<a href="{feedback.REPO_URL}/blob/main/THIRD_PARTY.md">third-party software</a>.</p>')
         box.exec()
 
     def _build_status(self):
@@ -1267,7 +1365,10 @@ class MainWindow(QMainWindow):
         if mode != "list":
             size = GRID_SIZES[mode]
             self.grid.setIconSize(QSize(size, size))
-            self.grid.setGridSize(QSize(size + 30, size + 44))
+            text_height = NAME_LINES[mode] * self.grid.fontMetrics().lineSpacing()
+            cell = QSize(size + 24, size + text_height + 4)
+            self.grid.itemDelegate().cell = cell
+            self.grid.setGridSize(cell + QSize(6, 8))
         if self.center.currentWidget() is not self.empty:
             self.center.setCurrentWidget(self._items_view())
         current = self.grid.selectionModel().currentIndex()

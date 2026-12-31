@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from hoardling.gcode import bgcode_available
 from hoardling.indexer import DOC_EXTS, fts_query
 from hoardling.loader import SUPPORTED_EXTS
 
@@ -84,11 +85,17 @@ MODEL_COLUMNS = {
     "title": "TEXT NOT NULL DEFAULT ''",  # the model's own name from inside the file, if it has one
 }
 
-# The name a model is shown and sorted by: its own title when it has one, otherwise its file name.
-DISPLAY_NAME = "COALESCE(NULLIF(title, ''), name)"
+# The name a model is shown and sorted by: its own title when it has one, otherwise its file name. A title that
+# several files share (often the whole set's name, in every part) doesn't tell them apart, so it isn't used.
+DISPLAY_NAME = (
+    "CASE WHEN title = '' OR title COLLATE NOCASE IN"
+    " (SELECT title FROM models WHERE title != '' GROUP BY title COLLATE NOCASE HAVING COUNT(*) > 1)"
+    " THEN name ELSE title END"
+)
+MODEL_FIELDS = f"*, {DISPLAY_NAME} AS shown_name"
 
 SORTS = {
-    "Name": f"{DISPLAY_NAME} COLLATE NOCASE, name COLLATE NOCASE",
+    "Name": "shown_name COLLATE NOCASE, name COLLATE NOCASE",
     "Newest": "mtime DESC",
     "Largest": "size DESC",
 }
@@ -112,6 +119,9 @@ class Library:
             if "title" not in have:
                 # Read every model again once, to pick up the titles inside the files.
                 self.conn.execute("UPDATE models SET indexed = NULL")
+            if bgcode_available():
+                # Read binary G-code again if it was indexed before libbgcode was installed.
+                self.conn.execute("UPDATE models SET indexed = NULL WHERE ext = 'bgcode' AND meta = ''")
         self._normalize_folders()
 
     def _normalize_folders(self):
@@ -315,7 +325,7 @@ class Library:
         directly. Otherwise a PDF listing all the parts in a download would make every part match the
         name of any one of them.
         """
-        sql, args = ["SELECT * FROM models WHERE 1"], []
+        sql, args = [f"SELECT {MODEL_FIELDS} FROM models WHERE 1"], []
         for word in text.split():
             like = f"%{word}%"
             query = fts_query(word)
@@ -350,7 +360,7 @@ class Library:
         return [dict(r) for r in self.conn.execute(" ".join(sql), args)]
 
     def get(self, path):
-        row = self.conn.execute("SELECT * FROM models WHERE path = ?", (path,)).fetchone()
+        row = self.conn.execute(f"SELECT {MODEL_FIELDS} FROM models WHERE path = ?", (path,)).fetchone()
         return dict(row) if row else None
 
     def all_tags(self):
