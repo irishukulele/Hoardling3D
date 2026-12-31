@@ -182,6 +182,23 @@ def run(root):
     assert w.details.name.text() == "car_clip_v4_14_hose_barb_coupler"
     w.titles_action.trigger()
     assert shown()[0] == "14_Hose_Barb_Coupler"
+    # A name that several files share doesn't tell them apart: they show their file names, found by either.
+    with w.library.conn:
+        w.library.conn.execute("UPDATE models SET title = 'Wyvern Set' WHERE name = 'wyvern_body'")
+        w.library.conn.execute("UPDATE models SET title = 'wyvern set' WHERE name = 'wyvern_wings'")
+    w.refresh()
+    assert shown()[-2:] == ["wyvern_body", "wyvern_wings"], shown()
+    w.search.setText("wyvern set")
+    wait(400)
+    assert names() == ["wyvern_body", "wyvern_wings"], names()
+    with w.library.conn:
+        w.library.conn.execute("UPDATE models SET title = '' WHERE name = 'wyvern_wings'")
+    w.search.setText("")
+    wait(400)
+    assert "Wyvern Set" in shown() and "wyvern_wings" in shown(), shown()
+    with w.library.conn:
+        w.library.conn.execute("UPDATE models SET title = '' WHERE name = 'wyvern_body'")
+    w.refresh()
     print("names from inside files: ok")
 
     # Views keep the selection; list header sort keeps it too; the Sort menu clears the header sort.

@@ -157,8 +157,8 @@ def _draw_square(side):
 
 
 def display_name(row, titles=True):
-    """A model's own name from inside its file when it has one (and titles are on), else its file name."""
-    return (titles and row.get("title")) or row["name"]
+    """A model's own name from inside its file when it has a distinct one (and titles are on), else its file name."""
+    return row["shown_name"] if titles else row["name"]
 
 
 def breakable(name):
