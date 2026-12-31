@@ -14,7 +14,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -88,28 +87,34 @@ def _open_bgcode(path):
         bg.close(f)
 
 
-@contextmanager
-def _open_text(path):
-    """The file as text G-code, converting binary G-code to a temporary file first."""
+def _text_lines(path):
+    """The lines of G-code in the file.
+
+    Binary G-code is decoded block by block rather than with libbgcode's from_binary_to_ascii, which can crash
+    on a damaged or malicious file (https://github.com/prusa3d/libbgcode/issues/69)."""
     if not str(path).lower().endswith(".bgcode"):
         with open(path, encoding="utf-8", errors="replace") as f:
-            yield f
+            yield from f
         return
-    fd, tmp = tempfile.mkstemp(suffix=".gcode", prefix="hoardling-")
-    os.close(fd)
-    try:
-        with _open_bgcode(path) as (bg, source):
-            out = bg.open(tmp, "wb")
-            try:
-                result = bg.from_binary_to_ascii(source, out, True)
-            finally:
-                bg.close(out)
+    with _open_bgcode(path) as (bg, f):
+
+        def check(result):
             if result != bg.EResult.Success:
                 raise GcodeError(f"Could not read file: {bg.translate_result(result)}")
-        with open(tmp, encoding="utf-8", errors="replace") as f:
-            yield f
-    finally:
-        os.unlink(tmp)
+
+        _result, header = bg.get_header(f)
+        raw = bg._bgcode  # these two are not exported by the package itself
+        position, size = 10, os.path.getsize(path)  # after the file header
+        while position < size:
+            block_header = bg.BlockHeader()
+            check(bg.read_next_block_header(f, header, block_header))
+            position += block_header.get_size() + raw.block_content_size(header, block_header)
+            if block_header.type == int(bg.EBlockType.GCode):
+                block = raw.GCodeBlock()
+                check(block.read_data(f, header, block_header))
+                yield from block.raw_data.splitlines()
+            else:
+                check(bg.skip_block_content(f, header, block_header))
 
 
 # ---- settings and estimates ----
@@ -361,8 +366,7 @@ def _arc(x, y, nx, ny, i, j, clockwise):
 
 def load_gcode(path):
     """The printed lines as (vertices, faces), without the purge line, skirt, brim and wipe tower."""
-    with _open_text(path) as f:
-        lines, types = _read_lines(f)
+    lines, types = _read_lines(_text_lines(path))
     if not len(lines):
         raise GcodeError("File contains no printed lines")
     kinds = lines[:, 8].astype(int)

@@ -17,6 +17,7 @@ names and READMEs, tags, G-code (binary too, if libbgcode is installed), and a l
 import base64
 import os
 import shutil
+import struct
 import sys
 import tempfile
 from urllib.parse import unquote_plus
@@ -108,6 +109,17 @@ def write_gcode(path):
     path.write_text("\n".join(out), newline="\n")
 
 
+def write_unfinished_bgcode(path):
+    """A binary file whose last line has no line ending, which crashes libbgcode's own converter (its issue #69)."""
+    def block(kind, data):
+        return struct.pack("<HHIH", kind, 0, len(data), 0) + data
+
+    start = b"M83\n;TYPE:External perimeter\nG1 X1 Y1 Z.2\nG1 X9 E1\n"
+    path.write_bytes(
+        b"GCDE" + struct.pack("<IH", 1, 0) + block(3, b"printer_model=MK4S\n") + block(4, b"filament used [g]=1\n")
+        + block(2, b"layer_height=0.2\n") + block(1, start) + block(1, b"G1 Y9 E1 ; the end" + b"x" * 5000))
+
+
 def check_gcode(folder):
     folder.mkdir()
     files = [folder / "box.gcode"]
@@ -120,6 +132,10 @@ def check_gcode(folder):
         bg.close(dest)
         bg.close(source)
         assert result == bg.EResult.Success, bg.translate_result(result)
+        unfinished = folder / "unfinished.bgcode"
+        write_unfinished_bgcode(unfinished)
+        for _ in range(20):
+            assert len(gcode.load_gcode(str(unfinished))[0]) == 16  # two lines, eight corners each
     for file in files:
         meta = gcode.gcode_meta(str(file))
         for part in ["MK4S", "PETG", "1h 2m 3s", "1.25 g", "Layer height: 0.2 mm"]:
