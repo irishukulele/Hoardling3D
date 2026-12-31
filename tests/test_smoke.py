@@ -11,7 +11,7 @@ by a stand-in, because an offscreen window has no OpenGL.
 
 Covered: the Settings window, view modes and list sorting, full-screen preview, menus and hover text, the Support menu and
 bug report window, the sidebar logo, searching
-names and READMEs, tags, the tag manager, G-code (binary too, if libbgcode is installed), and a library folder on a "drive" that is unplugged and plugged back in.
+names and READMEs, tags, tagging several models, backups, the tag manager, G-code (binary too, if libbgcode is installed), and a library folder on a "drive" that is unplugged and plugged back in.
 """
 
 import base64
@@ -21,6 +21,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+import time
 from urllib.parse import unquote_plus
 from pathlib import Path
 
@@ -30,10 +31,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import trimesh  # noqa: E402
 from PySide6.QtCore import QBuffer, QEventLoop, QItemSelectionModel, QMimeData, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QWidget  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QWidget  # noqa: E402
 
 import hoardling.app as app_module  # noqa: E402
-from hoardling import desktop, gcode, settings, tags as tag_manager  # noqa: E402
+from hoardling import backups, desktop, gcode, library as library_module, settings, tags as tag_manager  # noqa: E402
 from hoardling.library import Library, tag_query  # noqa: E402
 from hoardling.loader import load_mesh, mesh_stats  # noqa: E402
 from hoardling.app import Qt  # noqa: E402
@@ -230,8 +232,226 @@ def check_settings(w, drive, root):
     w.grid.viewport().update()
     w.list.viewport().update()
     assert settle(lambda: w.thumbs.usage()[0] > 0 and w.thumbs.pending_count() == 0), "thumbnails not made again"
+    # A second location for backups: the checkbox asks for a folder, and backups are then copied there.
+    real_choose, second = QFileDialog.getExistingDirectory, root / "second"
+    second.mkdir()
+    try:
+        QFileDialog.getExistingDirectory = lambda *args: ""
+        dialog.second.click()
+        assert not dialog.second.isChecked() and settings.second_location()[0] == ""  # cancelled
+        QFileDialog.getExistingDirectory = lambda *args: str(second)
+        dialog.second.click()
+    finally:
+        QFileDialog.getExistingDirectory = real_choose
+    copies = second / settings.SECOND_FOLDER / settings.second_location()[1]
+    assert dialog.second.isChecked() and settle(lambda: w.backups_copied), w.backups_copied
+    w.library.backup("Before a test")
+    names = lambda folder: [p.name for p in library_module.history_files(folder)]  # noqa: E731
+    assert names(w.library.history_dir) and settle(lambda: names(copies) == names(w.library.history_dir)), names(copies)
+    shutil.move(second, root / "away")  # not connected: caught up on later
+    w.copy_backups()
+    assert settle(lambda: w.backups_copied is False) and not second.exists()
+    shutil.move(root / "away", second)
+    w.check_folders()
+    assert settle(lambda: w.backups_copied)
+    dialog.second.click()
+    assert settings.second_location()[0] == "" and copies.exists()
     dialog.close()
     print("settings: ok")
+
+
+def check_several(w):
+    """Tagging and favoriting several selected models at once, in both views."""
+    lib = w.library
+    path = {r["name"]: r["path"] for r in w.models.rows}
+    tags = lambda name: lib.get(path[name])["tags"]  # noqa: E731
+    chosen = lambda: sorted(r["name"] for r in w._selected_rows())  # noqa: E731
+    lib.update(path["sun_gear"], tags="brass")
+    w.refresh()
+
+    def click(name, modifier=Qt.KeyboardModifier.NoModifier):
+        view = w._items_view()
+        index = w.models.index(w.models._index_of[path[name]], 0)
+        view.scrollTo(index)
+        wait(QApplication.doubleClickInterval() + 50)  # or two clicks on the same model would open it
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, modifier, view.visualRect(index).center())
+
+    for mode in ("small", "list"):
+        w.view_actions[mode].trigger()
+        wait(100)
+        click("ring_gear")
+        click("sun_gear", Qt.KeyboardModifier.ControlModifier)
+        click("plain_clip", Qt.KeyboardModifier.ControlModifier)
+        assert chosen() == ["plain_clip", "ring_gear", "sun_gear"], (mode, chosen())
+        assert w.details.name.text() == "3 models selected" and not w.details.open.isEnabled()
+        assert w.details.tags.some.text() == "On some: brass (1)", w.details.tags.some.text()
+        w.refresh()  # as scans and indexing do
+        w.sort.setCurrentText("Largest")
+        assert chosen() == ["plain_clip", "ring_gear", "sun_gear"], "a refresh lost the selection"
+        w.sort.setCurrentText("Name")
+        assert chosen() == ["plain_clip", "ring_gear", "sun_gear"]
+        click("plain_clip", Qt.KeyboardModifier.ControlModifier)  # taken out again
+        assert chosen() == ["ring_gear", "sun_gear"] and w.details.row["name"] in chosen(), (mode, chosen())
+        if mode == "small":  # the same ones in the list, as whole rows
+            w.view_actions["list"].trigger()
+            assert chosen() == ["ring_gear", "sun_gear"]
+            assert len(w.grid.selectionModel().selectedIndexes()) == 2 * len(app_module.COLUMNS)
+            w.view_actions["small"].trigger()
+
+        editor = w.details.tags
+        editor.input.setText("batch, Brass")
+        editor.add_button.click()
+        assert (tags("sun_gear"), tags("ring_gear"), tags("plain_clip")) == ("brass, batch", "batch, Brass", ""), tags("ring_gear")
+        assert not editor.some.isVisible() and "batch" in editor.completions.stringList()
+        editor.remove(next(t for t in editor._tags if t.lower() == "batch"))
+        assert (tags("sun_gear"), tags("ring_gear")) == ("brass", "Brass")
+        w.details.favorite.click()
+        assert lib.get(path["sun_gear"])["favorite"] and lib.get(path["ring_gear"])["favorite"]
+        assert w.favorite_action.text() == "Remove from &Favorites"
+        w.favorite_action.trigger()
+        assert not lib.get(path["sun_gear"])["favorite"] and not lib.get(path["ring_gear"])["favorite"]
+        editor.remove("brass" if "brass" in editor._tags else "Brass")
+        assert tags("sun_gear") == tags("ring_gear") == ""
+        lib.update(path["sun_gear"], tags="brass")
+        w.refresh()
+        click("ring_gear")
+        assert chosen() == ["ring_gear"] and w.details.name.text() == "ring_gear"
+    w._items_view().selectAll()
+    assert len(chosen()) == 6 and w.details.name.text() == "6 models selected"
+    lib.update(path["sun_gear"], tags="")
+    w.refresh()
+    click("wyvern_wings")
+    print("several models: ok")
+
+
+def check_backups(root):
+    """The history keeps three backups for each of three days, and any of them can be restored."""
+    folder = str(root / "models")
+    lib = Library(root / "backups" / "library.sqlite3")
+    path = lambda n: os.path.join(folder, f"{n}.stl")  # noqa: E731
+    saved = lambda: [p.name[:16] for p in lib._history_files()]  # noqa: E731
+    real_time = library_module.time.time
+    lib.save_history("App opened")
+    assert not saved(), "an empty library was backed up"
+    lib.add_folder(folder)
+    lib.sync_folder(folder, [(path(n), n, 1.0) for n in range(40)])
+
+    def open_app(when, change=True):
+        library_module.time.time = lambda: time.mktime(time.strptime(when, "%Y-%m-%d %H:%M"))
+        try:
+            if change:
+                with lib.conn:
+                    lib.conn.execute("UPDATE models SET tags = ? WHERE path = ?", (when, path(0)))
+            lib.save_history("App opened")
+        finally:
+            library_module.time.time = real_time
+
+    try:
+        for hour in ("13:00", "13:15", "14:30"):
+            open_app(f"2025-01-01 {hour}")
+        open_app("2025-01-01 15:00", change=False)  # nothing new to keep
+        assert saved() == ["2025-01-01 13.00", "2025-01-01 13.15", "2025-01-01 14.30"], saved()
+        open_app("2025-01-01 18:15")
+        assert saved() == ["2025-01-01 13.15", "2025-01-01 14.30", "2025-01-01 18.15"], saved()
+        for day in ("02", "03", "09"):  # the days in between don't count
+            for hour in ("09:00", "10:00", "11:00", "12:00"):
+                open_app(f"2025-01-{day} {hour}")
+        assert saved() == [f"2025-01-{d} {h}.00" for d in ("02", "03", "09") for h in (10, 11, 12)], saved()
+        (lib.history_dir / "notes.txt").write_text("not a backup")
+        (lib.history_dir / "2025-01-09 12.30.00.sqlite3").write_text("damaged")
+        assert len(lib.backups()) == 10 and lib.restore_from_backup(lib.history_dir / "2025-01-09 12.30.00.sqlite3") is None
+        (lib.history_dir / "2025-01-09 12.30.00.sqlite3").unlink()
+    finally:
+        library_module.time.time = real_time
+
+    # Restoring: exactly as it was, or only putting back what was lost.
+    lib.replace_tags(["2025-01-09 12:00"], None)
+    lib.update(path(1), tags="kept", favorite=1)
+    lib.save_history("App opened")
+    lib.update(path(1), tags="", favorite=0)
+    lib.update(path(2), tags="added")
+    entry = next(b for b in lib.backups() if b["reason"] == "App opened")
+    assert (entry["restored"], entry["cleared"], entry["tagged"]) == ([path(1)], [path(2)], 1), entry
+    dialog = backups.RestoreDialog(lib.backups(), lib.backups_in)
+    row = [b["path"] for b in lib.backups()].index(entry["path"])
+    dialog.list.setCurrentItem(dialog.list.topLevelItem(row))
+    assert dialog.chosen()["path"] == entry["path"] and dialog.list.topLevelItem(row).text(3) == "2"
+    assert "1 file will lose" in dialog.effect.text() and dialog.restore.isEnabled(), dialog.effect.text()
+    dialog.exact.setChecked(False)
+    assert "lose" not in dialog.effect.text()
+    lib.restore_from_backup(entry["path"])
+    assert lib.get(path(1))["tags"] == "kept" and lib.get(path(2))["tags"] == "added"
+    lib.restore_from_backup(entry["path"], exact=True)
+    assert lib.get(path(1))["favorite"] == 1 and lib.get(path(2))["tags"] == ""
+    undo = lib.backups()[0]
+    assert undo["reason"] == "Before restoring" and undo["restored"] == [path(2)], undo
+    lib.restore_from_backup(undo["path"], exact=True)  # a restore can be undone
+    assert lib.get(path(2))["tags"] == "added"
+
+    for n in range(5):  # quick changes: still three a day, the newest last
+        lib.replace_tags(["added"], None)
+        lib.update(path(2), tags="added")
+    today = [name for name in saved() if not name.startswith("2025")]
+    assert len(today) == 3 and lib.backups()[0]["path"] in lib._history_files()[-1:] + [lib.backup_path], saved()
+    before = lib._history_files()
+    for n in range(library_module.EDITS_PER_BACKUP):  # many small edits count as a big change
+        lib.update(path(n), tags=f"n{n}")
+    assert lib._history_files() != before and lib.backups()[0]["path"].stat().st_size < 100_000
+
+    # A second location: copied to, kept as short, never made itself, and other computers' backups are left alone.
+    nas = root / "nas"
+    copies = nas / library_module.SECOND_FOLDER / "Mac"
+    try:
+        library_module.copy_history(lib.history_dir, nas, "Mac")
+        raise AssertionError("copied to a place that isn't connected")
+    except FileNotFoundError:
+        assert not nas.exists()
+    (copies.parent / "Other").mkdir(parents=True)
+    other = copies.parent / "Other" / "2020-01-01 10.00.00.sqlite3"
+    shutil.copyfile(lib._history_files()[0], other)
+    copies.mkdir()
+    for hour in range(4):
+        shutil.copyfile(other, copies / f"2019-01-01 1{hour}.00.00.sqlite3")
+    library_module.copy_history(lib.history_dir, nas, "Mac")
+    assert [p.name for p in library_module.history_files(copies)] == [p.name for p in lib._history_files()], list(copies.iterdir())
+    assert other.exists()
+    dialog = backups.RestoreDialog(lib.backups(), lib.backups_in)
+    count = len(dialog.backups)
+    real_dialogs = QFileDialog.getExistingDirectory, backups.RestoreDialog.exec
+    QFileDialog.getExistingDirectory = lambda *args: str(nas)
+    dialog.look.click()  # finds the other computer's; the copies are already listed
+    assert len(dialog.backups) == count + 1 and dialog.chosen()["path"] == other, dialog.chosen()
+
+    # A damaged library: quitting leaves it alone, recovering starts a new one from a backup and keeps the old file.
+    want = lib._state()["marks"]
+    lib.save_history("App opened")
+    db = lib.db_path
+    lib.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    lib.conn.close()
+    assert not library_module.is_damaged(db, thorough=True) and backups.recover_if_damaged(db, thorough=True)
+    good = db.read_bytes()
+    db.write_bytes(good[: len(good) // 2])  # cut short
+    assert library_module.is_damaged(db, thorough=True)
+    damaged = b"not a library" * 500
+    db.write_bytes(damaged)
+    assert library_module.is_damaged(db)
+    seen = []
+    try:
+        backups.RestoreDialog.exec = lambda self: seen.append(self) or QDialog.DialogCode.Rejected
+        assert not backups.recover_if_damaged(db) and db.read_bytes() == damaged
+        backups.RestoreDialog.exec = lambda self: seen.append(self) or QDialog.DialogCode.Accepted
+        assert backups.recover_if_damaged(db)
+    finally:
+        QFileDialog.getExistingDirectory, backups.RestoreDialog.exec = real_dialogs
+    assert seen[0].restore.isEnabled() and "1 folder" in seen[0].effect.text(), seen[0].effect.text()
+    aside = [p for p in db.parent.iterdir() if p.name.startswith("damaged library")]
+    assert len(aside) == 1 and (aside[0] / db.name).read_bytes() == damaged
+    lib = Library(db)
+    assert lib.folders() == [folder] and {p: m[:2] for p, m in lib._state()["marks"].items()} == {p: m[:2] for p, m in want.items()}
+    lib.sync_folder(folder, [(path(n), n, 1.0) for n in range(40)])
+    assert lib.get(path(3))["tags"] == "n3" and not lib.missing_paths()
+    lib.conn.close()
+    print("backups: ok")
 
 
 def check_tag_library(root):
@@ -615,6 +835,8 @@ def run(root):
     wait(400)
     print("tags: ok")
 
+    check_several(w)
+    check_backups(root)
     check_tag_library(root)
     check_tag_manager(w, drive, root)
 

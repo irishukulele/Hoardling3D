@@ -31,7 +31,7 @@ from hoardling.library import tag_query
 from hoardling.loader import SUPPORTED_EXTS
 from hoardling.settings import TAB_STYLE
 
-UNDO = "Edit → Restore Tags and Favorites from Backup… can undo this until your next change."
+UNDO = "Edit → Restore Tags and Favorites from Backup… can undo this."
 PATH = Qt.ItemDataRole.UserRole
 
 

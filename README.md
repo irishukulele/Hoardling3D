@@ -18,11 +18,11 @@ A desktop app to organize, browse, find and view your 3D printing files.
 - **Names from inside the files**: many STL exporters write the model's own name into the file (e.g. `14_Hose_Barb_Coupler` in `car_clip_v4_14_hose_barb_coupler.stl`), and 3MF projects carry a title. When a file has one, it's the name shown and sorted by, unless several files share it, as the parts of a set often do; those show their file names. The file name stays in the details panel and the tooltip. Exporter stamps like "Exported from Blender" are ignored. Turn it off with **View → Use Internal Names**.
 - **Interactive 3D viewer**: rotate, zoom and pan, with Iso, Front, Top and Side views.
 - **Details**: dimensions (mm), triangle count and file size.
-- **Tags and favorites** for your own organization. A model's tags show as chips in the details panel: type a tag and press Enter or **Add Tag** (commas add several at once), click × to remove one, or click a tag to search for it. Tags you've used before are suggested as you type.
+- **Tags and favorites** for your own organization. A model's tags show as chips in the details panel: type a tag and press Enter or **Add Tag** (commas add several at once), click × to remove one, or click a tag to search for it. Select several models (⌘-click, ⇧-click or ⌘A) to tag or favorite them all at once. Tags you've used before are suggested as you type.
 - **Tag manager** (Edit → Manage Tags…, ⇧⌘T): rename, merge or delete a tag across the whole library, or show the models that have it. If a tagged file is moved or renamed, its tags are kept under **Missing Files**, usually with the place it is now, so you can put them back on it. If it isn't found, **Relink…** lets you choose the file, and offers to add its folder if that isn't in the library.
 - **Menu bar** (File, Edit, View, Help) inside the window, with keyboard shortcuts for everything (Help → Keyboard Shortcuts, or F1). **View → Full Path on Hover** adds each file's full path to its tooltip.
 - **Support menu**: **Report a Bug or Request a Feature…** opens a short form (with room for a pasted or dragged-in screenshot) and then GitHub's New issue page with your report filled in; the screenshot is put on the clipboard so you can paste it into the page. Also a link to this project's source code, and **☕ Buy Me a Coffee** (also on the toolbar) if Hoardling3D saves you some time.
-- **Settings** (Edit → Settings…, ⌘,): light or dark appearance, your library folders with their model counts, which app opens models and which opens G-code, and the thumbnails' size on disk and location.
+- **Settings** (Edit → Settings…, ⌘,): light or dark appearance, your library folders with their model counts, which app opens models and which opens G-code, and the thumbnails' size on disk and location, and a second location for backups.
 - **Open in your slicer** (or the default app) and **Show in Finder** (Explorer on Windows).
 
 - **Sliced files**: G-code shows the slicer's own preview picture, and its printer, print time, filament and layer height in the details panel and in search. The 3D viewer shows the printed lines; dimensions appear once you've opened the file there.
@@ -83,11 +83,17 @@ Library folders can be on external drives or network shares. If one isn't connec
 
 ## Backup
 
-Before every change to your folders, tags or favorites (and before a scan removes models), the library database is copied to `library-backup.sqlite3`, next to the library. So the backup is always your library as it was just before the latest change.
+Hoardling3D backs up your folders, tags and favorites, in small files next to the library:
+
+- **A history**, in `backups/`: saved when the app opens and before each big change (changing tags in Manage Tags, tagging several models, relinking, removing a folder, restoring), and after every 25 small ones. The latest 3 of each day are kept, for the latest 3 days you used the app. If nothing has changed since the last one, no new one is made, so an older one isn't lost for nothing.
+- **A second location**, if you want one: tick **Edit → Settings… → Storage → Also keep backups in a second location** and choose a folder, such as one on a network drive. The history is copied there too, into a folder for each computer. If it isn't connected, the copies are made when it is. On another computer, use **Look in Another Folder…** in the restore window to restore from it.
+- **The latest change**: `library-backup.sqlite3` is always your library just before the last change, however small.
 
 A tagged or favorite file that disappears from a connected folder keeps its tags in the library, in case it was only moved: see **Edit → Manage Tags… → Missing Files**.
 
-**Edit → Restore Tags and Favorites from Backup…** puts the backup's tags and favorites back and re-adds any folders you removed. It doesn't clear anything else, and it backs up the current library first, so restoring again undoes it. Tags for models that aren't in the library at that moment (say, on a drive that isn't connected) are kept and applied when those models are next scanned.
+**Edit → Restore Tags and Favorites from Backup…** lists them all, with when and why each was made, how many files have tags in it, and how many have changed since. Restoring puts those tags and favorites back and re-adds any folders you removed. You choose whether tags and favorites added since then are removed. The current library is backed up first, so you can undo a restore.
+
+If the library file itself is ever damaged, Hoardling3D says so when it starts and offers the same list, to start a new library from a backup. The damaged file is kept, in a `damaged library …` folder next to it. Tags for models that aren't in the library at that moment (say, on a drive that isn't connected) are kept and applied when those models are next scanned.
 
 ## Tests
 
@@ -147,6 +153,7 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `hoardling/viewer.py` | Interactive 3D viewer (VTK/pyvista) |
 | `hoardling/desktop.py` | Everything that differs between Mac, Windows and Linux: file browser, drives, taskbar identity |
 | `hoardling/settings.py` | The Settings window |
+| `hoardling/backups.py` | The window for restoring a backup |
 | `hoardling/tags.py` | The tag manager window |
 | `hoardling/feedback.py` | The Support menu: bug and feature report window, source code and coffee links |
 | `hoardling/resources/` | App icon (`icon.png`; `icon.ico` for Windows), made by `tools/make_icons.py` |

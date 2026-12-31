@@ -6,9 +6,13 @@ Changes take effect, and are saved, as they are made; there is no OK or Apply. V
 * use_titles, show_full_path: shared with the View menu, whose actions do the work
 * slicer_models, slicer_gcode: path of the app that opens each kind of file; empty for the system's default
 * thumbnail_dir: folder chosen for thumbnails; empty for the usual cache folder
+* backup_dir: second location for backups; empty for none
+* backup_name: this computer's folder there, kept so that turning copying off and on again goes on with the same one
 """
 
 import os
+import platform
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
@@ -37,6 +41,7 @@ from PySide6.QtWidgets import (
 from hoardling import desktop
 from hoardling.feedback import fade
 from hoardling.gcode import GCODE_EXTS
+from hoardling.library import SECOND_FOLDER
 
 THEMES = {
     "system": ("Match the system", Qt.ColorScheme.Unknown),
@@ -78,6 +83,24 @@ def thumbnail_dir(default):
     except OSError:
         pass
     return Path(default), True
+
+
+def second_location():
+    """(folder chosen for a second copy of the backups or "", the name of this computer's folder in it)"""
+    return QSettings().value("backup_dir", "") or "", QSettings().value("backup_name", "") or ""
+
+
+def set_second_location(folder):
+    """Each computer gets a folder of its own, so that they don't replace each other's backups."""
+    last, name = QSettings().value("backup_last_dir", "") or "", second_location()[1]
+    if folder and (folder != last or not name):
+        base = re.sub(r"[^\w \-]+", " ", platform.node().split(".")[0]).strip() or "My computer"
+        name, n = base, 2
+        while (Path(folder) / SECOND_FOLDER / name).exists():
+            name, n = f"{base} {n}", n + 1
+        QSettings().setValue("backup_name", name)
+        QSettings().setValue("backup_last_dir", folder)
+    QSettings().setValue("backup_dir", folder)
 
 
 def _note(text):
@@ -123,6 +146,7 @@ class SettingsDialog(QDialog):
         # Counts and connections change while a scan runs.
         self._timer = QTimer(self, interval=1000)
         self._timer.timeout.connect(self._fill_folders)
+        self._timer.timeout.connect(self._show_second)
         self._timer.start()
 
     def done(self, result):
@@ -313,8 +337,53 @@ class SettingsDialog(QDialog):
             button.setAutoDefault(False)
         form.addRow(_note("Thumbnails are small pictures of your models, made once and kept so the library opens quickly. "
                           "A fast disk in this computer works best, even when the models are on a network drive."))
+
+        self.second = QCheckBox("Also keep backups in a second location")
+        self.second.setChecked(bool(second_location()[0]))
+        self.second.clicked.connect(self._toggle_second)
+        form.addRow("Backups", self.second)
+        self.second_path = QLabel(wordWrap=True)
+        self.second_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.second_change = QPushButton("Change…")
+        self.second_change.setAutoDefault(False)
+        self.second_change.clicked.connect(self._choose_second)
+        form.addRow("", self.second_path)
+        self.second_state = QLabel()
+        row = QHBoxLayout()
+        row.addWidget(self.second_change)
+        row.addWidget(self.second_state, 1)
+        form.addRow("", row)
+        form.addRow(_note("Backups of your tags, favorites and folder list are kept on this computer. A copy on another drive, a "
+                          "network drive or a synced folder is there if this computer's disk fails."))
         self._show_storage()
+        self._show_second()
         return page
+
+    def _toggle_second(self, on):
+        if on:
+            self._choose_second()
+        else:
+            set_second_location("")
+        self._show_second()
+
+    def _choose_second(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose a second location for backups", second_location()[0])
+        if folder:
+            set_second_location(folder)
+            self.window_.backups_copied = None
+            self.window_.copy_backups()
+        self._show_second()
+
+    def _show_second(self):
+        folder, name = second_location()
+        self.second.setChecked(bool(folder))
+        self.second_change.setVisible(bool(folder))
+        self.second_path.setVisible(bool(folder))
+        self.second_state.setVisible(bool(folder))
+        if folder:
+            state = {None: "Copying…", True: "Up to date.", False: "Not available right now. Backups are copied when it is."}
+            self.second_path.setText(str(Path(folder) / SECOND_FOLDER / name))
+            self.second_state.setText(state[self.window_.backups_copied])
 
     def _show_storage(self):
         text = str(self.window_.thumbs.cache_dir)
