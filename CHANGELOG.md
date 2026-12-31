@@ -16,6 +16,14 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 
 - Read G-code and binary G-code ([#1](https://github.com/irishukulele/Hoardling3D/pull/1),
   [`096ab88`](https://github.com/irishukulele/Hoardling3D/commit/096ab88c6ccd520a1308417a206ff9f6138f62fc))
+- Wrap long file names over several lines under the thumbnails and in the details panel
+- Label each thumbnail in the grid with its file type
+
+### Bug Fixes
+
+- Show file names when several files share the same name inside, as the parts of a set often do
+- Windows setup picks a Python version that all the packages support (3.11 to 3.14), or the one set in
+  `PY_PYTHON`, instead of the newest installed
 
 
 ## v0.1.0 (2026-12-30)
