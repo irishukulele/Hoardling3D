@@ -14,7 +14,16 @@ py -%PYVER% -m venv .venv || goto :fail
 .venv\Scripts\python -m pip install -r requirements.txt || goto :fail
 echo.
 echo Building Prusa's libbgcode, to read .bgcode files (optional; takes a few minutes the first time)...
+rem Its copy of zlib is too old for CMake 4 without this setting, and the build fails in folders with long
+rem paths, like the usual temporary folder, so it gets a short one. rd only removes that folder if it's empty.
+setlocal
+set "CMAKE_POLICY_VERSION_MINIMUM=3.5"
+set "SHORT=%SystemDrive%\h3dtmp"
+if not exist "%SHORT%" mkdir "%SHORT%" 2>nul
+if exist "%SHORT%" set "TEMP=%SHORT%"& set "TMP=%SHORT%"
 .venv\Scripts\python -m pip install -r requirements-bgcode.txt || echo Could not build libbgcode, so .bgcode files won't open. Everything else works. See "Binary G-code" in the README.
+rd "%SHORT%" 2>nul
+endlocal
 .venv\Scripts\python tools\windows\make_shortcut.py || goto :fail
 echo.
 echo Done. Start Hoardling3D from the Start menu, or with run.bat

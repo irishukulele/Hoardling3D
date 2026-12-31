@@ -13,8 +13,11 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
+import threading
 from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 
@@ -38,9 +41,33 @@ def bgcode_available():
     return importlib.util.find_spec("pybgcode") is not None
 
 
+_import_lock = threading.Lock()  # previews and indexing load it from several threads
+
+
+def _add_memopen():
+    """Make pybgcode importable on Windows. It imports a function, memopen, that its Windows build leaves out
+    (seen in 0.3.0), so load its compiled part first and put a stand-in there. Hoardling3D doesn't use memopen."""
+    name = "pybgcode._bgcode"
+    package = importlib.util.find_spec("pybgcode")
+    if package is None or name in sys.modules:
+        return
+    for folder in package.submodule_search_locations:
+        for file in Path(folder).glob("_bgcode*.pyd"):
+            spec = importlib.util.spec_from_file_location(name, file)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            if not hasattr(module, "memopen"):
+                module.memopen = None
+            sys.modules[name] = module
+            return
+
+
 def _pybgcode():
     try:
-        import pybgcode
+        with _import_lock:
+            if sys.platform == "win32":
+                _add_memopen()
+            import pybgcode
     except ImportError as e:
         raise GcodeError(
             "Binary G-code needs Prusa's libbgcode, which isn't installed.\n"

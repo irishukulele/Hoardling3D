@@ -113,8 +113,7 @@ def check_gcode(folder):
     files = [folder / "box.gcode"]
     write_gcode(files[0])
     if gcode.bgcode_available():
-        import pybgcode as bg
-
+        bg = gcode._pybgcode()
         files.append(folder / "box.bgcode")
         source, dest = bg.open(str(files[0]), "rb"), bg.open(str(files[1]), "wb")
         result = bg.from_ascii_to_binary(source, dest, bg.get_config())
@@ -134,7 +133,7 @@ def check_gcode(folder):
 
 
 def run(root):
-    check_gcode(root / "sliced")
+    check_gcode(root / "sliced würfel 立方")  # names that aren't plain ASCII, too
     volumes = root / "Volumes"  # stands in for /Volumes
     drive = volumes / "PrintDrive"
     parked = root / "parked"  # where the "drive" goes while unplugged
