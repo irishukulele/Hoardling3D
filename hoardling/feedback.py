@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -111,7 +112,7 @@ class ScreenshotBox(QLabel):
         # No word wrap: a wrapping label sizes itself by its text even while it shows a picture.
         self.setFixedHeight(PREVIEW_HEIGHT)
         self.setAcceptDrops(True)
-        self.setStyleSheet("QLabel { border: 2px dashed #b8bcc6; border-radius: 8px; color: #6b6b75; padding: 8px; }")
+        self.setStyleSheet("QLabel { border: 2px dashed #b8bcc6; border-radius: 8px; padding: 8px; }")
 
     def dragEnterEvent(self, event):
         if _image_from_mime(event.mimeData()) is not None:
@@ -122,6 +123,13 @@ class ScreenshotBox(QLabel):
         if image is not None:
             self.imageDropped.emit(image)
             event.acceptProposedAction()
+
+
+def fade(label):
+    """Make a label's text secondary: its usual colour, partly see-through, so it's readable in light and dark."""
+    effect = QGraphicsOpacityEffect(label)
+    effect.setOpacity(0.7)
+    label.setGraphicsEffect(effect)
 
 
 class FeedbackDialog(QDialog):
@@ -169,7 +177,8 @@ class FeedbackDialog(QDialog):
         self.include_system.setChecked(True)
         details = QLabel(system_info())
         details.setWordWrap(True)
-        details.setStyleSheet("color: #6b6b75; font-size: 11px; margin-left: 22px;")
+        details.setStyleSheet("font-size: 11px; margin-left: 22px;")
+        fade(details)
         self.include_system.toggled.connect(details.setEnabled)
 
         form = QFormLayout()
@@ -183,7 +192,7 @@ class FeedbackDialog(QDialog):
             "submit it. A screenshot is copied to the clipboard: paste it into the page."
         )
         note.setWordWrap(True)
-        note.setStyleSheet("color: #6b6b75;")
+        fade(note)
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.submit = self.buttons.addButton("Continue on GitHub", QDialogButtonBox.ButtonRole.AcceptRole)

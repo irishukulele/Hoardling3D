@@ -214,12 +214,14 @@ class Library:
             self.conn.execute("INSERT OR IGNORE INTO folders(path) VALUES (?)", (path,))
         return path
 
-    def remove_folder(self, path):
+    def remove_folders(self, paths):
+        """Remove library folders, with their models' tags. One backup covers them all, so Restore brings all back."""
         self.backup()
         with self.conn:
-            self.conn.execute("DELETE FROM folders WHERE path = ?", (path,))
-            self.conn.execute("DELETE FROM models WHERE folder = ?", (path,))
-            self.conn.execute("DELETE FROM docs WHERE folder = ?", (path,))
+            for path in paths:
+                self.conn.execute("DELETE FROM folders WHERE path = ?", (path,))
+                self.conn.execute("DELETE FROM models WHERE folder = ?", (path,))
+                self.conn.execute("DELETE FROM docs WHERE folder = ?", (path,))
 
     def sync_folder(self, folder, files, docs=(), unreadable=()):
         """Make the index for one folder match `files` and `docs` [(path, size, mtime)]. Keeps tags of unchanged
@@ -373,6 +375,10 @@ class Library:
                     counts[key] = counts.get(key, 0) + 1
                     spelling.setdefault(key, tag)
         return [spelling[k] for k in sorted(counts, key=lambda k: (-counts[k], k))]
+
+    def folder_counts(self):
+        """Models per library folder."""
+        return dict(tuple(r) for r in self.conn.execute("SELECT folder, COUNT(*) FROM models GROUP BY folder"))
 
     def count(self):
         return self.conn.execute("SELECT COUNT(*) FROM models").fetchone()[0]
