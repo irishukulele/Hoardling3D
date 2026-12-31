@@ -8,6 +8,7 @@ is not part of Hoardling3D: it has its own license (AGPL-3.0). See THIRD_PARTY.m
 """
 
 import base64
+import importlib
 import importlib.util
 import json
 import math
@@ -103,7 +104,7 @@ def _text_lines(path):
                 raise GcodeError(f"Could not read file: {bg.translate_result(result)}")
 
         _result, header = bg.get_header(f)
-        raw = bg._bgcode  # these two are not exported by the package itself
+        raw = importlib.import_module("pybgcode._bgcode")  # for two things the package doesn't export
         position, size = 10, os.path.getsize(path)  # after the file header
         while position < size:
             block_header = bg.BlockHeader()
