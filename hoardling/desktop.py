@@ -4,12 +4,16 @@ The rest of the app asks this module instead of checking the platform itself:
 
 * FILE_MANAGER: what the system file browser is called, for "Show in …" labels.
 * reveal(path): show a file selected in that file browser.
+* find_slicers(), app_name(path), app_chooser(): for choosing which app opens files.
+* open_with(app, path): open a file in that app.
 * mount_roots(): folders where drives and network shares appear, to watch for changes.
 * drives_signature(): a cheap value that changes when a drive letter comes or goes (Windows).
 * set_app_identity(): before the window opens, so the taskbar shows Hoardling3D's own icon (Windows).
 """
 
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +38,58 @@ def reveal(path):
         subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+
+
+# What marks an installed app as a slicer, in its name.
+_SLICERS = re.compile(r"slicer|bambu.?studio|\bcura\b|creality.?print|lychee|chitubox|simplify3d|ideamaker", re.IGNORECASE)
+
+
+def _is_slicer(name):
+    return bool(_SLICERS.search(name))
+
+
+def find_slicers():
+    """Paths of the slicers installed in the usual places, sorted by name."""
+    found = []
+    if IS_MAC:
+        for root in (Path("/Applications"), Path.home() / "Applications"):
+            found += [p for pattern in ("*.app", "*/*.app") for p in root.glob(pattern) if _is_slicer(p.stem)]
+    elif IS_WINDOWS:
+        for root in {os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")} - {None}:
+            for folder in Path(root).glob("*"):
+                if _is_slicer(folder.name) or folder.name == "Prusa3D":
+                    found += [p for pattern in ("*.exe", "*/*.exe") for p in folder.glob(pattern) if _is_slicer(p.stem)
+                              and not any(w in p.stem.lower() for w in ("console", "unins", "viewer", "crash", "update"))]
+    else:
+        names = ("prusa-slicer", "PrusaSlicer", "orca-slicer", "OrcaSlicer", "bambu-studio", "superslicer", "cura")
+        found = [Path(p) for p in map(shutil.which, names) if p]
+    return sorted(dict.fromkeys(str(p) for p in found), key=lambda p: app_name(p).lower())
+
+
+def app_name(path):
+    return Path(path).stem if Path(path).suffix.lower() in (".app", ".exe") else Path(path).name
+
+
+def app_chooser():
+    """(folder to start in, file filter) for a file dialog that picks an app."""
+    if IS_MAC:
+        return "/Applications", "Apps (*.app)"
+    if IS_WINDOWS:
+        return os.environ.get("ProgramFiles", ""), "Apps (*.exe)"
+    return "/usr/bin", ""
+
+
+def open_with(app, path):
+    """Open `path` in `app`; returns whether it could be started."""
+    if not os.path.exists(app):
+        return False
+    try:
+        if IS_MAC and app.lower().endswith(".app"):
+            return subprocess.run(["open", "-a", app, path], capture_output=True).returncode == 0
+        subprocess.Popen([app, os.path.normpath(path)], start_new_session=not IS_WINDOWS)
+        return True
+    except OSError:
+        return False
 
 
 def mount_roots():

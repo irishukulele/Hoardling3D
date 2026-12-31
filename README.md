@@ -15,12 +15,13 @@ A desktop app to organize, browse, find and view your 3D printing files.
 - **List view** (⌘1), like Finder's: name, dimensions, size, kind, date modified and tags. Click a column header to sort.
 - **Full-screen preview**: click the dragon button or press Space. Use ← → to step through your models and Esc to leave.
 - **Search everything** about a model: its name, tags and folder, the title, designer, description and part names stored inside the file (3MF, STL, OBJ, STEP, PLY, glTF), notes and PDFs bundled inside 3MF projects, and the READMEs, text, HTML and PDF files in its folder or the folders above it. Filter by file type and sort by name, newest or largest.
-- **Names from inside the files**: many STL exporters write the model's own name into the file (e.g. `14_Hose_Barb_Coupler` in `car_clip_v4_14_hose_barb_coupler.stl`), and 3MF projects carry a title. When a file has one, it's the name shown and sorted by, unless several files share it, as the parts of a set often do; those show their file names. The file name stays in the details panel and the tooltip. Exporter stamps like "Exported from Blender" are ignored. Turn it off with **View → Use Names from Inside Files**.
+- **Names from inside the files**: many STL exporters write the model's own name into the file (e.g. `14_Hose_Barb_Coupler` in `car_clip_v4_14_hose_barb_coupler.stl`), and 3MF projects carry a title. When a file has one, it's the name shown and sorted by, unless several files share it, as the parts of a set often do; those show their file names. The file name stays in the details panel and the tooltip. Exporter stamps like "Exported from Blender" are ignored. Turn it off with **View → Use Internal Names**.
 - **Interactive 3D viewer**: rotate, zoom and pan, with Iso, Front, Top and Side views.
 - **Details**: dimensions (mm), triangle count and file size.
 - **Tags and favorites** for your own organization. A model's tags show as chips in the details panel: type a tag and press Enter or **Add Tag** (commas add several at once), click × to remove one, or click a tag to search for it. Tags you've used before are suggested as you type.
-- **Menu bar** (File, Edit, View, Help) inside the window, with keyboard shortcuts for everything (Help → Keyboard Shortcuts, or F1). **View → Show Full Path on Hover** adds each file's full path to its tooltip.
+- **Menu bar** (File, Edit, View, Help) inside the window, with keyboard shortcuts for everything (Help → Keyboard Shortcuts, or F1). **View → Full Path on Hover** adds each file's full path to its tooltip.
 - **Support menu**: **Report a Bug or Request a Feature…** opens a short form (with room for a pasted or dragged-in screenshot) and then GitHub's New issue page with your report filled in; the screenshot is put on the clipboard so you can paste it into the page. Also a link to this project's source code, and **☕ Buy Me a Coffee** (also on the toolbar) if Hoardling3D saves you some time.
+- **Settings** (Edit → Settings…, ⌘,): light or dark appearance, your library folders with their model counts, which app opens models and which opens G-code, and the thumbnails' size on disk and location.
 - **Open in your slicer** (or the default app) and **Show in Finder** (Explorer on Windows).
 
 - **Sliced files**: G-code shows the slicer's own preview picture, and its printer, print time, filament and layer height in the details panel and in search. The 3D viewer shows the printed lines; dimensions appear once you've opened the file there.
@@ -104,7 +105,9 @@ Your model files are never modified. The app only reads them.
 |---|---|---|
 | Library database (folders, tags, favorites, search index) and its backup | `~/Library/Application Support/Hoardling/Hoardling3D/` | `%APPDATA%\Hoardling\Hoardling3D\` |
 | Thumbnail cache | `~/Library/Caches/Hoardling/Hoardling3D/` | `%LOCALAPPDATA%\Hoardling\Hoardling3D\cache\` |
-| Settings (window size, view, columns) | `~/Library/Preferences/com.hoardling.Hoardling3D.plist` | Registry: `HKEY_CURRENT_USER\Software\Hoardling\Hoardling3D` |
+| Settings (window size, view, columns, and the Settings window) | `~/Library/Preferences/com.hoardling.Hoardling3D.plist` | Registry: `HKEY_CURRENT_USER\Software\Hoardling\Hoardling3D` |
+
+**Edit → Settings… → Storage** can keep the thumbnails somewhere else, in a folder called `Hoardling3D thumbnails`. If that place isn't connected when Hoardling3D starts, the usual folder is used until it is.
 
 ## Versions
 
@@ -140,6 +143,7 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `hoardling/thumbnails.py` | Background thumbnail renderer and cache |
 | `hoardling/viewer.py` | Interactive 3D viewer (VTK/pyvista) |
 | `hoardling/desktop.py` | Everything that differs between Mac, Windows and Linux: file browser, drives, taskbar identity |
+| `hoardling/settings.py` | The Settings window |
 | `hoardling/feedback.py` | The Support menu: bug and feature report window, source code and coffee links |
 | `hoardling/resources/` | App icon (`icon.png`; `icon.ico` for Windows), made by `tools/make_icons.py` |
 | `setup.sh`, `run.sh` | Mac and Linux: set up, start |

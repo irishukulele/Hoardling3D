@@ -9,7 +9,7 @@ folder and its data in Qt's separate test location (so your real library, tags a
 never touched, on any platform), and prints ALL OK when every check passes. A failed check stops with an AssertionError naming it. The 3D viewer is replaced
 by a stand-in, because an offscreen window has no OpenGL.
 
-Covered: view modes and list sorting, full-screen preview, menus and hover text, the Support menu and
+Covered: the Settings window, view modes and list sorting, full-screen preview, menus and hover text, the Support menu and
 bug report window, the sidebar logo, searching
 names and READMEs, tags, G-code (binary too, if libbgcode is installed), and a library folder on a "drive" that is unplugged and plugged back in.
 """
@@ -32,7 +32,7 @@ from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 import hoardling.app as app_module  # noqa: E402
-from hoardling import gcode  # noqa: E402
+from hoardling import desktop, gcode, settings  # noqa: E402
 from hoardling.loader import load_mesh, mesh_stats  # noqa: E402
 from hoardling.app import Qt  # noqa: E402
 
@@ -148,6 +148,90 @@ def check_gcode(folder):
     print("G-code: ok" + ("" if len(files) == 2 else " (binary G-code skipped: libbgcode is not installed)"))
 
 
+def check_settings(w, drive, root):
+    """Settings: each change applies at once, is saved, and shows in the main window."""
+    dialog = settings.SettingsDialog(w)
+    dialog.show()
+
+    applied = []  # an offscreen window has no light or dark to look at
+    real_theme, settings.apply_theme = settings.apply_theme, lambda: applied.append(QSettings().value("theme"))
+    for theme in ("dark", "system"):
+        dialog.theme.setCurrentIndex(dialog.theme.findData(theme))
+    settings.apply_theme = real_theme
+    settings.apply_theme()
+    assert applied == ["dark", "system"], applied
+
+    for box, action in [(dialog.titles, w.titles_action), (dialog.full_path, w.full_path_action)]:
+        before = action.isChecked()
+        box.click()
+        assert action.isChecked() != before, "the View menu didn't follow the setting"
+        action.trigger()
+        assert box.isChecked() == before, "the setting didn't follow the View menu"
+
+    item = dialog.folders.topLevelItem(0)
+    assert [item.text(i) for i in range(3)] == [str(drive), "6", "Connected"], [item.text(i) for i in range(3)]
+    assert not dialog.remove_button.isEnabled()
+    item.setSelected(True)
+    assert dialog.remove_button.isEnabled() and dialog.rescan_button.isEnabled()
+
+    # The chosen app opens models but not G-code; one that has gone missing says so instead of failing silently.
+    app = root / "Test Slicer.exe"
+    app.write_text("")
+    opened, started, warned = [], [], []
+    real = desktop.open_with, app_module.QDesktopServices.openUrl, QMessageBox.warning
+    app_module.QDesktopServices.openUrl = lambda url: opened.append(url.toLocalFile())
+    QMessageBox.warning = lambda *args: warned.append(args)
+    desktop.open_with = lambda app, path: not started.append((app, path))
+    try:
+        row = w.models.rows[0]
+        w._open_row(row)
+        assert len(opened) == 1 and not started
+        combo = dialog.slicers["slicer_models"]
+        dialog._select_app(combo, str(app))
+        combo.activated.emit(combo.currentIndex())
+        assert QSettings().value("slicer_models") == str(app)
+        assert w.details.open.text() == "Open in Test Slicer", w.details.open.text()
+        w._open_row(row)
+        assert started == [(str(app), row["path"])] and len(opened) == 1
+        w._open_row({"path": "x.bgcode", "ext": "bgcode"})
+        assert len(opened) == 2 and len(started) == 1
+        desktop.open_with = real[0]
+        app.unlink()
+        w._open_row(row)
+        assert len(warned) == 1
+        dialog._select_app(combo, "")
+        combo.activated.emit(combo.currentIndex())
+        assert w.details.open.text() == "Open in Slicer / Default App"
+    finally:
+        desktop.open_with, app_module.QDesktopServices.openUrl, QMessageBox.warning = real
+
+    # Thumbnails: measured, moved to another folder and back, and cleared; other files in the folder are left alone.
+    assert settle(lambda: " using " in dialog.usage.text()), dialog.usage.text()
+    default, count = w.thumbs.cache_dir, w.thumbs.usage()[0]
+    assert count >= 6, count
+    elsewhere = root / "elsewhere"
+    elsewhere.mkdir()
+    dialog.move_thumbnails(str(elsewhere))
+    assert w.thumbs.cache_dir == elsewhere / settings.THUMBNAIL_FOLDER and w.thumbs.usage()[0] == count
+    assert not list(default.glob("*.png")) and settings.thumbnail_dir(default) == (w.thumbs.cache_dir, False)
+    assert not w.thumbs.move_to(root / "cancelled", lambda done, total: done < 2)
+    assert w.thumbs.usage()[0] == count and not list((root / "cancelled").iterdir())
+    shutil.move(elsewhere, root / "gone")  # its drive isn't connected: the usual folder is used
+    assert settings.thumbnail_dir(default) == (default, True)
+    shutil.move(root / "gone", elsewhere)
+    dialog.move_thumbnails("")
+    assert w.thumbs.cache_dir == default and w.thumbs.usage()[0] == count
+    keep = default / "keep.png"
+    keep.write_text("not a thumbnail")
+    w.thumbs.clear()
+    assert w.thumbs.usage() == (0, 0) and keep.exists()
+    w.grid.viewport().update()
+    w.list.viewport().update()
+    assert settle(lambda: w.thumbs.usage()[0] > 0 and w.thumbs.pending_count() == 0), "thumbnails not made again"
+    dialog.close()
+    print("settings: ok")
+
+
 def run(root):
     check_gcode(root / "sliced würfel 立方")  # names that aren't plain ASCII, too
     volumes = root / "Volumes"  # stands in for /Volumes
@@ -192,7 +276,7 @@ def run(root):
     assert names() == ["car_clip_v4_14_hose_barb_coupler"], names()
     w.search.setText("")
     wait(400)
-    w.titles_action.trigger()  # View > Use Names from Inside Files, off
+    w.titles_action.trigger()  # View > Use Internal Names, off
     assert shown()[0] == "car_clip_v4_14_hose_barb_coupler", shown()
     assert w.details.name.text() == "car_clip_v4_14_hose_barb_coupler"
     w.titles_action.trigger()
@@ -309,11 +393,18 @@ def run(root):
     tip = lambda: w.models.data(w.models.index(plain, 0), Qt.ItemDataRole.ToolTipRole)  # noqa: E731
     assert "\n" not in tip()
     w.full_path_action.trigger()
-    assert str(drive) in tip()
+    lines = tip().split("\n")[1:]
+    assert "".join(lines) == w.models.rows[plain]["path"] and max(map(len, lines)) <= 60, lines
+    for path in ["/short.stl", "/Volumes/Prints/" + "Some Folder/" * 12 + "part.stl", "C:\\" + "x" * 200, "/a" * 30, "/a" * 30 + "b"]:
+        lines = app_module.wrap_path(path).split("\n")
+        assert "".join(lines) == path and max(map(len, lines)) <= 60, lines
+    assert app_module.wrap_path("/short.stl") == "/short.stl"
     w.full_path_action.trigger()
     w._show_shortcuts()
     w._show_about()
     print("hover: ok")
+
+    check_settings(w, drive, root)
 
     # Sidebar logo: − folds it to a slim row, + brings it back, and the choice is remembered.
     logo = w.logo

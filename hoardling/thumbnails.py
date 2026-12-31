@@ -5,6 +5,9 @@ QImage painting is safe off the main thread and needs no OpenGL context.
 """
 
 import hashlib
+import os
+import re
+import shutil
 from collections import OrderedDict
 from pathlib import Path
 
@@ -96,6 +99,9 @@ def fit_picture(image, size=THUMB_SIZE):
     return out
 
 
+_FILE_NAME = re.compile(r"[0-9a-f]{40}\.png")  # the names this module gives its files; no others are ever touched
+
+
 class _Signals(QObject):
     done = Signal(str, bool, object)  # path, ok, stats dict or error message
 
@@ -111,14 +117,20 @@ class _ThumbJob(QRunnable):
                 # Use the slicer's own picture; reading the whole print is slow, so that waits until it's opened.
                 image = picture(self.path)
                 if image is not None:
-                    fit_picture(image).save(str(self.out_path), "PNG")
+                    self._save(fit_picture(image))
                     self.signals.done.emit(self.path, True, {})
                     return
             verts, faces = load_mesh(self.path)
-            render_thumbnail(verts, faces).save(str(self.out_path), "PNG")
+            self._save(render_thumbnail(verts, faces))
             self.signals.done.emit(self.path, True, mesh_stats(verts, faces))
         except Exception as e:
             self.signals.done.emit(self.path, False, str(e))
+
+    def _save(self, image):
+        part = f"{self.out_path}.part"  # renamed once complete, so a half-written thumbnail is never used
+        if not image.save(part, "PNG"):
+            raise OSError(f"Could not save {self.out_path}")
+        os.replace(part, self.out_path)
 
 
 class ThumbnailManager(QObject):
@@ -179,6 +191,64 @@ class ThumbnailManager(QObject):
             self._pixmaps.popitem(last=False)
         return pm
 
+    def _files(self):
+        """Every thumbnail on disk, as directory entries."""
+        try:
+            with os.scandir(self.cache_dir) as entries:
+                return [e for e in entries if _FILE_NAME.fullmatch(e.name)]
+        except OSError:
+            return []
+
+    def usage(self):
+        """(number of thumbnails on disk, bytes they use)"""
+        files = size = 0
+        for entry in self._files():
+            try:
+                size += entry.stat().st_size
+                files += 1
+            except OSError:
+                pass  # deleted meanwhile
+        return files, size
+
+    def clear(self):
+        """Delete every thumbnail; they are made again when next shown."""
+        self._delete(self._files())
+        self._pixmaps.clear()
+        self._failed.clear()
+
+    def move_to(self, folder, step):
+        """Move the thumbnails to another folder and use it from now on. Calls step(done, total) as it goes; if that
+        returns False, or a copy fails, everything stays where it was. Returns whether they were moved."""
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        files, copied = self._files(), []
+        try:
+            for i, entry in enumerate(files):
+                if not step(i, len(files)):
+                    break
+                target = folder / entry.name
+                if os.path.exists(entry.path) and not target.exists():
+                    copied.append(target)
+                    shutil.copyfile(entry.path, target)
+            else:
+                old, self.cache_dir = self._files(), folder
+                self._failed.clear()
+                self._delete(old)
+                return True
+        except OSError:
+            self._delete(copied)
+            raise
+        self._delete(copied)
+        return False
+
+    @staticmethod
+    def _delete(files):
+        for file in files:
+            try:
+                os.unlink(file)
+            except OSError:
+                pass
+
     def failed(self, row):
         return self._version(row) in self._failed
 
@@ -194,7 +264,11 @@ class ThumbnailManager(QObject):
         self._pending.discard(path)
         if ok:
             version, cached = self._out_paths.pop(path)
-            self._remember(version, self._load(cached))
+            pm = self._load(cached)
+            if not pm.isNull():  # else cleared or moved in the meantime, and made again when next shown
+                self._remember(version, pm)
+            if cached.parent != self.cache_dir:
+                self._delete([cached])  # finished just after the thumbnails moved
             self.ready.emit(path, info)
         else:
             version, _cached = self._out_paths.pop(path)

@@ -78,7 +78,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from hoardling import __version__, desktop, feedback
+from hoardling import __version__, desktop, feedback, settings
 from hoardling.gcode import GCODE_EXTS
 from hoardling.indexer import IndexThread
 from hoardling.library import SORTS, AvailabilityThread, Library, ScanThread
@@ -165,6 +165,16 @@ def _draw_square(side):
     return draw
 
 
+VIEW_ICONS = {"list": _draw_list, "small": _draw_square(7), "medium": _draw_square(11), "large": _draw_square(16)}
+
+# Marks the current view in light and dark; the Mac's own marking can't be seen in dark mode.
+VIEW_BUTTON_STYLE = (
+    "QToolButton { border: none; border-radius: 4px; padding: 4px; margin: 1px; }"
+    "QToolButton:hover { background: rgba(128, 128, 128, 40); }"
+    "QToolButton:checked { background: rgba(128, 128, 128, 90); }"
+)
+
+
 def display_name(row, titles=True):
     """A model's own name from inside its file when it has a distinct one (and titles are on), else its file name."""
     return row["shown_name"] if titles else row["name"]
@@ -173,6 +183,11 @@ def display_name(row, titles=True):
 def breakable(name):
     """The name with invisible break points after _ - and +, so long file names without spaces can wrap."""
     return re.sub(r"([_\-+]+)(?=\w)", "\\1\u200b", name)
+
+
+def wrap_path(path):
+    """The path in lines of at most 60 characters, split after a folder if possible, else after a space, _ or -."""
+    return "\n".join(re.findall(r"(?s).{1,60}\Z|.{30,59}[/\\]|.{30,59}[ _\-]|.{1,60}", path))
 
 
 class NameLabel(QLabel):
@@ -274,8 +289,8 @@ class ModelTable(QAbstractTableModel):
         self._sort = (-1, Qt.SortOrder.AscendingOrder)  # list-view column sort; -1 = library order
         self._index_of = {}
         self.unavailable = set()  # library folders that are not connected; shared with the window
-        self.show_full_path = False  # tooltips show the full path (View > Show Full Path on Hover)
-        self.use_titles = True  # show names from inside the files (View > Use Names from Inside Files)
+        self.show_full_path = False  # tooltips show the full path (View > Full Path on Hover)
+        self.use_titles = True  # show names from inside the files (View > Use Internal Names)
         self._loading = QIcon(placeholder("Rendering…"))
         self._broken = QIcon(placeholder("No preview"))
 
@@ -364,7 +379,7 @@ class ModelTable(QAbstractTableModel):
             if shown != row["name"]:
                 tip = f"{shown}\n{tip}"
             if self.show_full_path:
-                tip += f"\n{row['path']}"
+                tip += "\n" + wrap_path(row["path"])
             if row["folder"] in self.unavailable:
                 tip += "\nNot connected"
             return tip
@@ -642,7 +657,7 @@ class DetailsPanel(QWidget):
         self.docs.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
         self.meta = QLabel(wordWrap=True)
         self.meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.meta.setStyleSheet("color: #6b6b75;")
+        feedback.fade(self.meta)
         self.tags = TagEditor()
         self.favorite = QCheckBox("★ Favorite")
         self.reveal = QPushButton(f"Show in {desktop.FILE_MANAGER}")
@@ -732,7 +747,9 @@ class MainWindow(QMainWindow):
         data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
         cache_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation))
         self.library = Library(data_dir / "library.sqlite3")
-        self.thumbs = ThumbnailManager(cache_dir / "thumbnails", THUMB_SIZE, self)
+        self.default_thumbnail_dir = cache_dir / "thumbnails"
+        thumbnail_dir, self.thumbs_fallback = settings.thumbnail_dir(self.default_thumbnail_dir)
+        self.thumbs = ThumbnailManager(thumbnail_dir, THUMB_SIZE, self)
         self.indexer = IndexThread(self.library.db_path, self)
         self.indexer.batchSaved.connect(lambda: self.index_refresh_timer.start())
         self.indexer.finished.connect(self._on_index_finished)
@@ -774,14 +791,15 @@ class MainWindow(QMainWindow):
         if self._drives is not None:
             self.drive_poll_timer.start()
 
-        settings = QSettings()
-        if settings.value("geometry"):
-            self.restoreGeometry(settings.value("geometry"))
+        saved = QSettings()
+        if saved.value("geometry"):
+            self.restoreGeometry(saved.value("geometry"))
         else:
             self.resize(1400, 860)
-        if settings.value("list_header"):
-            self.list.header().restoreState(settings.value("list_header"))
-        self.set_view_mode(settings.value("view_mode", "medium"))
+        if saved.value("list_header"):
+            self.list.header().restoreState(saved.value("list_header"))
+        self.set_view_mode(saved.value("view_mode", "medium"))
+        self.update_open_labels()
 
         self._reload_sidebar()
         self.refresh()
@@ -810,18 +828,19 @@ class MainWindow(QMainWindow):
         group = QActionGroup(self)
         group.setExclusive(True)
         views = [
-            ("list", "List View", toolbar_icon(_draw_list)),
-            ("small", "Small Previews", toolbar_icon(_draw_square(7))),
-            ("medium", "Medium Previews", toolbar_icon(_draw_square(11))),
-            ("large", "Large Previews", toolbar_icon(_draw_square(16))),
+            ("list", "List View"),
+            ("small", "Small Previews"),
+            ("medium", "Medium Previews"),
+            ("large", "Large Previews"),
         ]
-        for number, (mode, label, icon) in enumerate(views, start=1):
-            action = QAction(icon, label, self, checkable=True)
+        for number, (mode, label) in enumerate(views, start=1):
+            action = QAction(toolbar_icon(VIEW_ICONS[mode]), label, self, checkable=True)
             action.setShortcut(QKeySequence(f"Ctrl+{number}"))
             action.setToolTip(f"{label}  ({action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)})")
             action.triggered.connect(lambda _checked, m=mode: self.set_view_mode(m))
             group.addAction(action)
             tb.addAction(action)
+            tb.widgetForAction(action).setStyleSheet(VIEW_BUTTON_STYLE)
             self.view_actions[mode] = action
 
         self.preview_action = QAction(QIcon(str(ICON_DIR / "icon.png")), "Full-Screen Preview", self, checkable=True)
@@ -1002,6 +1021,8 @@ class MainWindow(QMainWindow):
             f"Show Backup in {finder}",
             lambda: self.library.backup_path.exists() and desktop.reveal(str(self.library.backup_path)),
         )
+        edit_menu.addSeparator()
+        action(edit_menu, "&Settings…", self.show_settings, "Ctrl+,")
         edit_menu.aboutToShow.connect(self._update_model_actions)
         file_menu.aboutToShow.connect(self._update_model_actions)
 
@@ -1015,11 +1036,11 @@ class MainWindow(QMainWindow):
         self._combo_menu(view_menu, "&Sort By", self.sort)
         self._combo_menu(view_menu, "File &Type", self.type_filter)
         view_menu.addSeparator()
-        self.full_path_action = view_menu.addAction("Show Full &Path on Hover")
+        self.full_path_action = view_menu.addAction("Full &Path on Hover")
         self.full_path_action.setCheckable(True)
         self.full_path_action.toggled.connect(self._set_show_full_path)
         self.full_path_action.setChecked(QSettings().value("show_full_path", False, type=bool))
-        self.titles_action = view_menu.addAction("Use &Names from Inside Files")
+        self.titles_action = view_menu.addAction("Use Internal &Names")
         self.titles_action.setCheckable(True)
         self.titles_action.setChecked(QSettings().value("use_titles", True, type=bool))
         self.models.use_titles = self.details.use_titles = self.titles_action.isChecked()
@@ -1054,6 +1075,17 @@ class MainWindow(QMainWindow):
         items[combo.currentText()].setChecked(True)
         combo.currentTextChanged.connect(lambda t: items[t].setChecked(True))
 
+    def show_settings(self):
+        dialog = settings.SettingsDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "view_actions"):
+            for mode, act in self.view_actions.items():  # drawn in the text colour, which is now another one
+                act.setIcon(toolbar_icon(VIEW_ICONS[mode]))
+
     def report_issue(self):
         feedback.FeedbackDialog(self).exec()
 
@@ -1076,6 +1108,7 @@ class MainWindow(QMainWindow):
         for act in self.model_actions:
             act.setEnabled(row is not None)
         connected = row is not None and row["folder"] not in self.unavailable
+        self.model_actions[0].setText(self._open_label(row, "&Open in"))
         for act in self.model_actions[:2]:  # open, show in the file browser
             act.setEnabled(connected)
         self.favorite_action.setText("Remove from &Favorites" if row and row["favorite"] else "Add to &Favorites")
@@ -1345,7 +1378,7 @@ class MainWindow(QMainWindow):
         row = self.models.row_at(current)
         same_model = row is not None and self.details.row is not None and row["path"] == self.details.row["path"]
         self.details.show_row(row)
-        self._update_model_actions()
+        self.update_open_labels()
         if row and row["folder"] in self.unavailable:
             self.viewer.clear()  # the file is on a drive that is not connected
         elif row and not same_model:
@@ -1446,9 +1479,26 @@ class MainWindow(QMainWindow):
             self.models.refresh_path(row["path"], favorite=int(checked))
 
     def _open_current(self, *_):
-        row = self.details.row
-        if row:
+        if self.details.row:
+            self._open_row(self.details.row)
+
+    def _open_row(self, row):
+        """Open the file in the app chosen in Settings, or the system's default app for it."""
+        app = settings.slicer_for(row["ext"])
+        if not app:
             QDesktopServices.openUrl(QUrl.fromLocalFile(row["path"]))
+        elif not desktop.open_with(app, row["path"]):
+            QMessageBox.warning(self, "Couldn't open the file", f"{desktop.app_name(app)} could not be started. You can "
+                                "choose another app in Edit → Settings → Slicer.")
+
+    def _open_label(self, row, verb="Open in"):
+        app = settings.slicer_for(row["ext"]) if row else ""
+        return f"{verb} {desktop.app_name(app)}" if app else f"{verb} Slicer / Default App"
+
+    def update_open_labels(self):
+        """Name the chosen app on the button and in the menu, after it or the selected model changes."""
+        self.details.open.setText(self._open_label(self.details.row))
+        self._update_model_actions()
 
     # ---- context menus ----
 
@@ -1457,7 +1507,7 @@ class MainWindow(QMainWindow):
         if row is None:
             return
         menu = QMenu(self)
-        menu.addAction("Open in slicer / default app", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(row["path"])))
+        menu.addAction(self._open_label(row), lambda: self._open_row(row))
         menu.addAction(self.details.reveal.text(), lambda: desktop.reveal(row["path"]))
         menu.addAction("Remove from favorites" if row["favorite"] else "★ Add to favorites", lambda: self._toggle_favorite(row))
         menu.addAction("Regenerate preview", lambda: self._regenerate(row))
@@ -1486,7 +1536,10 @@ class MainWindow(QMainWindow):
         menu.exec(self.sidebar.viewport().mapToGlobal(pos))
 
     def _remove_folder(self, folder):
-        self.library.remove_folder(folder)
+        self.remove_folders([folder])
+
+    def remove_folders(self, folders):
+        self.library.remove_folders(folders)
         self._reload_sidebar()
         self.refresh()
 
@@ -1526,6 +1579,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("Hoardling")
+    settings.apply_theme()
     app.setWindowIcon(QIcon(str(ICON_DIR / "icon.png")))
     window = MainWindow()
     window.show()
