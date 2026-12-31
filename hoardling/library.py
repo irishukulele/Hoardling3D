@@ -1,8 +1,10 @@
 """The model catalog: library folders, indexed files, tags and favorites, stored in SQLite."""
 
 import os
+import re
 import sqlite3
 import time
+import unicodedata
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
@@ -52,8 +54,9 @@ CREATE INDEX IF NOT EXISTS model_docs_doc ON model_docs(doc_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS model_fts USING fts5(words, meta, tokenize = 'unicode61 remove_diacritics 2');
 CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
 
--- Tags and favorites restored from the backup for models not in the library yet (e.g. on a drive
--- that is not connected). Applied when those models are scanned again.
+-- Tags and favorites of files that are not in the library: ones that a scan found missing, and ones restored
+-- from the backup that are not scanned yet. Applied if a file appears at that path; the tag manager lists them,
+-- and can move them to another file.
 CREATE TABLE IF NOT EXISTS pending_restore (
     path TEXT PRIMARY KEY,
     tags TEXT NOT NULL,
@@ -85,6 +88,13 @@ MODEL_COLUMNS = {
     "title": "TEXT NOT NULL DEFAULT ''",  # the model's own name from inside the file, if it has one
 }
 
+# The same for pending_restore: what the file was like, to recognize it elsewhere.
+PENDING_COLUMNS = {
+    "size": "INTEGER",
+    "mtime": "REAL",
+    "last_id": "INTEGER",  # the newest models.id before the scan that missed it; files added since are higher
+}
+
 # The name a model is shown and sorted by: its own title when it has one, otherwise its file name. A title that
 # several files share (often the whole set's name, in every part) doesn't tell them apart, so it isn't used.
 DISPLAY_NAME = (
@@ -101,6 +111,29 @@ SORTS = {
 }
 
 
+def split_tags(text):
+    """Tags from comma-separated text, trimmed, without empties or case-insensitive repeats."""
+    seen, tags = set(), []
+    for tag in (t.strip() for t in text.split(",")):
+        if tag and tag.lower() not in seen:
+            seen.add(tag.lower())
+            tags.append(tag)
+    return tags
+
+
+def tag_query(tag):
+    """Search text that finds exactly the models with this tag."""
+    return 'tag:"' + tag.replace('"', '""') + '"'
+
+
+def _has_tag(tags, wanted):
+    return wanted in (t.strip().lower() for t in tags.split(","))
+
+
+# Search text is words, and tag:PETG or tag:"two words" (a quote inside is doubled) for one exact tag.
+_SEARCH_PART = re.compile(r'''tag:"(?P<quoted>(?:[^"]|"")+)"(?=\s|$)|tag:(?P<tag>[^\s"]\S*)|(?P<word>\S+)''', re.IGNORECASE)
+
+
 class Library:
     def __init__(self, db_path):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -108,11 +141,16 @@ class Library:
         self.backup_path = self.db_path.with_name(BACKUP_NAME)
         self.conn = sqlite3.connect(str(db_path), timeout=30)
         self.conn.row_factory = sqlite3.Row
+        self.conn.create_function("has_tag", 2, _has_tag, deterministic=True)
         # WAL lets the background indexer write while the window reads.
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA)
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(models)")}
+        have_pending = {r["name"] for r in self.conn.execute("PRAGMA table_info(pending_restore)")}
         with self.conn:
+            for column, decl in PENDING_COLUMNS.items():
+                if column not in have_pending:
+                    self.conn.execute(f"ALTER TABLE pending_restore ADD COLUMN {column} {decl}")
             for column, decl in MODEL_COLUMNS.items():
                 if column not in have:
                     self.conn.execute(f"ALTER TABLE models ADD COLUMN {column} {decl}")
@@ -184,7 +222,10 @@ class Library:
         src = sqlite3.connect(f"file:{self.backup_path.as_posix()}?mode=ro", uri=True)
         try:
             folders = list(dict.fromkeys(normalize_folder(r[0]) for r in src.execute("SELECT path FROM folders")))
-            marked = src.execute("SELECT path, tags, favorite FROM models WHERE tags != '' OR favorite = 1").fetchall()
+            marked = src.execute("SELECT path, tags, favorite, size, mtime FROM models WHERE tags != '' OR favorite = 1").fetchall()
+            columns = {r[1] for r in src.execute("PRAGMA table_info(pending_restore)")}
+            fields = ", ".join(c if c in columns else "NULL" for c in PENDING_COLUMNS)
+            missing = src.execute(f"SELECT path, tags, favorite, {fields} FROM pending_restore").fetchall() if columns else []
         finally:
             src.close()
         self.backup()
@@ -193,14 +234,22 @@ class Library:
         updated = waiting = 0
         with self.conn:
             self.conn.executemany("INSERT OR IGNORE INTO folders(path) VALUES (?)", [(f,) for f in added])
-            for path, tags, favorite in marked:
+            for path, tags, favorite, size, mtime in marked:
                 cur = self.conn.execute("UPDATE models SET tags = ?, favorite = ? WHERE path = ?", (tags, favorite, path))
                 if cur.rowcount:
                     updated += 1
                 else:
                     waiting += 1
                     self.conn.execute(
-                        "INSERT OR REPLACE INTO pending_restore(path, tags, favorite) VALUES (?, ?, ?)", (path, tags, favorite)
+                        "INSERT OR REPLACE INTO pending_restore(path, tags, favorite, size, mtime) VALUES (?, ?, ?, ?, ?)",
+                        (path, tags, favorite, size, mtime),
+                    )
+            for row in missing:
+                if not self.conn.execute("SELECT 1 FROM models WHERE path = ?", (row[0],)).fetchone():
+                    waiting += 1
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO pending_restore(path, tags, favorite, size, mtime, last_id)"
+                        " VALUES (?, ?, ?, ?, ?, ?)", row
                     )
         return added, updated, waiting
 
@@ -222,6 +271,11 @@ class Library:
                 self.conn.execute("DELETE FROM folders WHERE path = ?", (path,))
                 self.conn.execute("DELETE FROM models WHERE folder = ?", (path,))
                 self.conn.execute("DELETE FROM docs WHERE folder = ?", (path,))
+            removed, kept = _under_any(paths), _under_any(self.folders())
+            self.conn.executemany(
+                "DELETE FROM pending_restore WHERE path = ?",
+                [(p,) for p in self.missing_paths() if removed(p) and not kept(p)],
+            )
 
     def sync_folder(self, folder, files, docs=(), unreadable=()):
         """Make the index for one folder match `files` and `docs` [(path, size, mtime)]. Keeps tags of unchanged
@@ -231,7 +285,8 @@ class Library:
         keep = _under_any(unreadable)
         gone = [p for p in existing if p not in seen and not keep(p)]
         if gone:
-            self.backup()  # removing models drops their tags; keep a copy first
+            self.backup()
+        last_id = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM models").fetchone()[0]
         with self.conn:
             for path, size, mtime in files:
                 old = existing.get(path)
@@ -246,6 +301,11 @@ class Library:
                         "UPDATE models SET size = ?, mtime = ?, dx = NULL, dy = NULL, dz = NULL, tris = NULL WHERE path = ?",
                         (size, mtime, path),
                     )
+            self.conn.executemany(  # remember the tags of files that are gone; they may only have moved
+                """INSERT OR REPLACE INTO pending_restore(path, tags, favorite, size, mtime, last_id)
+                   SELECT path, tags, favorite, size, mtime, ? FROM models WHERE path = ? AND (tags != '' OR favorite = 1)""",
+                [(last_id, p) for p in gone],
+            )
             self.conn.executemany("DELETE FROM models WHERE path = ?", [(p,) for p in gone])
             self._apply_pending_restore(folder)
             self._sync_docs(folder, docs, keep)
@@ -319,7 +379,8 @@ class Library:
         )
 
     def search(self, text="", ext=None, folder=None, favorites=False, sort="Name", titles=True):
-        """Every word in `text` must match the model, either directly or through a document.
+        """Every word in `text` must match the model, either directly or through a document. tag:PETG or
+        tag:"two words" matches models with exactly that tag.
 
         Directly: anywhere in its file name, title, tags or path, or as the start of a word in its embedded metadata.
         Through a document: as the start of a word in a README or PDF that describes it. A document is
@@ -328,7 +389,12 @@ class Library:
         name of any one of them.
         """
         sql, args = [f"SELECT {MODEL_FIELDS} FROM models WHERE 1"], []
-        for word in text.split():
+        for part in _SEARCH_PART.finditer(text):
+            tag, word = part["tag"] or (part["quoted"] or "").replace('""', '"'), part["word"]
+            if tag:
+                sql.append("AND has_tag(tags, ?)")
+                args.append(tag.strip().lower())
+                continue
             like = f"%{word}%"
             query = fts_query(word)
             direct = "{m}name LIKE ? OR {m}title LIKE ? OR {m}tags LIKE ? OR {m}path LIKE ?"
@@ -367,14 +433,113 @@ class Library:
 
     def all_tags(self):
         """Every tag in the library, most used first, for suggestions."""
+        return [tag for tag, count in self.tag_counts() if count]
+
+    def tag_counts(self):
+        """[(tag, models with it)], most used first. Tags that only missing files have count 0."""
         counts, spelling = {}, {}
-        for (text,) in self.conn.execute("SELECT tags FROM models WHERE tags != ''"):
-            for tag in (t.strip() for t in text.split(",")):
-                if tag:
+        for table, one in (("models", 1), ("pending_restore", 0)):
+            for (text,) in self.conn.execute(f"SELECT tags FROM {table} WHERE tags != ''"):
+                for tag in split_tags(text):
                     key = tag.lower()
-                    counts[key] = counts.get(key, 0) + 1
+                    counts[key] = counts.get(key, 0) + one
                     spelling.setdefault(key, tag)
-        return [spelling[k] for k in sorted(counts, key=lambda k: (-counts[k], k))]
+        return [(spelling[k], counts[k]) for k in sorted(counts, key=lambda k: (-counts[k], k))]
+
+    def count_tagged(self, tags):
+        """Models with at least one of these tags."""
+        wanted = {t.lower() for t in tags}
+        rows = self.conn.execute("SELECT tags FROM models WHERE tags != ''")
+        return sum(any(t.lower() in wanted for t in split_tags(text)) for (text,) in rows)
+
+    def replace_tags(self, old, new):
+        """Turn every one of the tags `old` into `new`, or remove them if it is None, on models and missing files."""
+        self.backup()
+        old = {t.lower() for t in old}
+        with self.conn:
+            for table in ("models", "pending_restore"):
+                changes = []
+                for path, text in self.conn.execute(f"SELECT path, tags FROM {table} WHERE tags != ''"):
+                    tags = split_tags(text)
+                    if not any(t.lower() in old for t in tags):
+                        continue
+                    kept = [new if t.lower() in old else t for t in tags]
+                    changes.append((", ".join(split_tags(",".join(t for t in kept if t))), path))
+                self.conn.executemany(f"UPDATE {table} SET tags = ? WHERE path = ?", changes)
+            self.conn.execute("DELETE FROM pending_restore WHERE tags = '' AND favorite = 0")
+
+    # ---- missing files ----
+
+    def missing_paths(self):
+        return [r[0] for r in self.conn.execute("SELECT path FROM pending_restore")]
+
+    def missing(self):
+        """Files with tags or a favorite that are not in the library, as dicts, with the file each one probably is now
+        as "match" (None if there is no such file, or more than one)."""
+        rows = [dict(r) for r in self.conn.execute("SELECT * FROM pending_restore ORDER BY path COLLATE NOCASE")]
+        if not rows:
+            return rows
+        by_name, by_version = {}, {}
+        for m in self.conn.execute("SELECT id, path, name, ext, size, mtime FROM models"):
+            by_name.setdefault((m["name"].lower(), m["ext"]), []).append(m)
+            by_version.setdefault((m["ext"], m["size"], m["mtime"]), []).append(m)
+        for row in rows:
+            p = Path(row["path"])
+            ext = p.suffix.lower().lstrip(".")
+            # Moved: the same name and size.
+            found = [m for m in by_name.get((p.stem.lower(), ext), []) if row["size"] in (None, m["size"])]
+            if not found and row["last_id"] is not None:
+                # Renamed: the same size and date, and new since. Files from one download can share both.
+                found = [m for m in by_version.get((ext, row["size"], row["mtime"]), []) if m["id"] > row["last_id"]]
+            row["match"] = found[0]["path"] if len(found) == 1 else None
+        return rows
+
+    def relink(self, pairs):
+        """Move tags and favorites from missing files to files in the library: [(missing path, new path)]. They are
+        added to any the file already has."""
+        self.backup()
+        with self.conn:
+            for old, new in pairs:
+                source = self.conn.execute("SELECT tags, favorite FROM pending_restore WHERE path = ?", (old,)).fetchone()
+                target = self.conn.execute("SELECT tags, favorite FROM models WHERE path = ?", (new,)).fetchone()
+                if source and target:
+                    tags = ", ".join(split_tags(f"{target['tags']},{source['tags']}"))
+                    self.conn.execute(
+                        "UPDATE models SET tags = ?, favorite = ? WHERE path = ?",
+                        (tags, max(target["favorite"], source["favorite"]), new),
+                    )
+                    self.conn.execute("DELETE FROM pending_restore WHERE path = ?", (old,))
+
+    def locate(self, path):
+        """(path as a scan stores it, the library folder it is in or None) for a file chosen in a file dialog."""
+        path = normalize_folder(path)
+        folder = max((f for f in self.folders() if _under_any([f])(path)), key=len, default=None)
+        return _as_on_disk(path, folder or os.path.dirname(path)), folder
+
+    def relink_unscanned(self, old, new, add_folder=None):
+        """Move a missing file's tags to a file that no scan has found yet, which gets them when one does. Also adds a
+        library folder if given, all as one change."""
+        self.backup()
+        with self.conn:
+            if add_folder:
+                self.conn.execute("INSERT OR IGNORE INTO folders(path) VALUES (?)", (add_folder,))
+            source, target = (
+                self.conn.execute("SELECT * FROM pending_restore WHERE path = ?", (p,)).fetchone() for p in (old, new)
+            )
+            if source and old != new:
+                tags, favorite = source["tags"], source["favorite"]
+                if target:
+                    tags = ", ".join(split_tags(f"{target['tags']},{tags}"))
+                    favorite = max(favorite, target["favorite"])
+                self.conn.execute("DELETE FROM pending_restore WHERE path = ?", (old,))
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO pending_restore(path, tags, favorite) VALUES (?, ?, ?)", (new, tags, favorite)
+                )
+
+    def forget_missing(self, paths):
+        self.backup()
+        with self.conn:
+            self.conn.executemany("DELETE FROM pending_restore WHERE path = ?", [(p,) for p in paths])
 
     def folder_counts(self):
         """Models per library folder."""
@@ -395,6 +560,20 @@ def normalize_folder(path):
     """A folder path in the platform's normal form: absolute, no trailing separator, and on Windows
     with backslashes (folder pickers and drag and drop hand over forward slashes)."""
     return os.path.normpath(os.path.abspath(str(path)))
+
+
+def _as_on_disk(path, folder):
+    """The path with names below `folder` spelled as the disk has them. A Mac's file dialogs can write accented letters
+    in another Unicode form than a scan finds, which would look like a different file."""
+    nfc = lambda name: unicodedata.normalize("NFC", name)  # noqa: E731
+    found = folder
+    for part in Path(path).relative_to(folder).parts:
+        try:
+            names = os.listdir(found)
+        except OSError:
+            names = []
+        found = os.path.join(found, part if part in names else next((n for n in names if nfc(n) == nfc(part)), part))
+    return found
 
 
 def _under_any(dirs):

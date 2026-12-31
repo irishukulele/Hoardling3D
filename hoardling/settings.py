@@ -43,6 +43,12 @@ THEMES = {
     "light": ("Light", Qt.ColorScheme.Light),
     "dark": ("Dark", Qt.ColorScheme.Dark),
 }
+# The Mac's own tabs barely show which one is selected in dark mode.
+TAB_STYLE = (
+    "QTabBar::tab { padding: 5px 14px; margin: 2px; border-radius: 5px; }"
+    "QTabBar::tab:selected { background: rgba(128, 128, 128, 90); }"
+    "QTabBar::tab:hover:!selected { background: rgba(128, 128, 128, 40); }"
+)
 THUMBNAIL_FOLDER = "Hoardling3D thumbnails"  # made inside a chosen folder, so nothing else is ever mixed in
 
 
@@ -102,10 +108,7 @@ class SettingsDialog(QDialog):
         self.setMinimumSize(620, 420)
 
         self.tabs = QTabWidget()
-        # The Mac's own tabs barely show which one is selected in dark mode.
-        self.tabs.setStyleSheet("QTabBar::tab { padding: 5px 14px; margin: 2px; border-radius: 5px; }"
-                                "QTabBar::tab:selected { background: rgba(128, 128, 128, 90); }"
-                                "QTabBar::tab:hover:!selected { background: rgba(128, 128, 128, 40); }")
+        self.tabs.setStyleSheet(TAB_STYLE)
         self.tabs.addTab(self._general_tab(), "General")
         self.tabs.addTab(self._folders_tab(), "Folders")
         self.tabs.addTab(self._slicer_tab(), "Slicer")

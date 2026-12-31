@@ -78,10 +78,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from hoardling import __version__, desktop, feedback, settings
+from hoardling import __version__, desktop, feedback, settings, tags
 from hoardling.gcode import GCODE_EXTS
 from hoardling.indexer import IndexThread
-from hoardling.library import SORTS, AvailabilityThread, Library, ScanThread
+from hoardling.library import SORTS, AvailabilityThread, Library, ScanThread, split_tags
 from hoardling.loader import mesh_stats
 from hoardling.thumbnails import THUMB_SIZE, ThumbnailManager
 from hoardling.viewer import ModelViewer
@@ -395,16 +395,6 @@ class ModelTable(QAbstractTableModel):
 
     def row_at(self, index):
         return self.rows[index.row()] if index.isValid() else None
-
-
-def split_tags(text):
-    """Tags from comma-separated text, trimmed, without empties or case-insensitive repeats."""
-    seen, tags = set(), []
-    for tag in (t.strip() for t in text.split(",")):
-        if tag and tag.lower() not in seen:
-            seen.add(tag.lower())
-            tags.append(tag)
-    return tags
 
 
 class FlowLayout(QLayout):
@@ -739,6 +729,8 @@ class DetailsPanel(QWidget):
 
 
 class MainWindow(QMainWindow):
+    scanFinished = Signal()
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -1015,6 +1007,7 @@ class MainWindow(QMainWindow):
             action(edit_menu, "Regenerate &Preview", lambda: self.details.row and self._regenerate(self.details.row)),
         ]
         edit_menu.addSeparator()
+        action(edit_menu, "&Manage Tags…", self.manage_tags, "Ctrl+Shift+T")
         action(edit_menu, "Restore Tags and Favorites from &Backup…", self.restore_backup)
         action(
             edit_menu,
@@ -1074,6 +1067,22 @@ class MainWindow(QMainWindow):
             items[text] = act
         items[combo.currentText()].setChecked(True)
         combo.currentTextChanged.connect(lambda t: items[t].setChecked(True))
+
+    def manage_tags(self):
+        dialog = tags.TagManagerDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def tags_changed(self):
+        """Show tags changed across the library."""
+        self.refresh()
+        self.details.tags.set_completions(self.library.all_tags())
+
+    def show_search(self, text):
+        """Search the whole library, whatever folder or type was being shown."""
+        self.sidebar.setCurrentRow(0)
+        self.type_filter.setCurrentIndex(0)
+        self.search.setText(text)
 
     def show_settings(self):
         dialog = settings.SettingsDialog(self)
@@ -1203,7 +1212,10 @@ class MainWindow(QMainWindow):
             self.add_folder(folder)
 
     def add_folder(self, folder):
-        folder = self.library.add_folder(folder)  # normalized, e.g. no trailing slash
+        self.folder_added(self.library.add_folder(folder))  # normalized, e.g. no trailing slash
+
+    def folder_added(self, folder):
+        """Show and scan a folder that is new in the library, or has new files."""
         self._reload_sidebar()
         self.rescan([folder])
 
@@ -1222,6 +1234,7 @@ class MainWindow(QMainWindow):
 
     def _on_scan_finished(self):
         self.refresh()
+        self.scanFinished.emit()
         if self._scan_queue:
             self.rescan(list(self._scan_queue))
 
@@ -1370,6 +1383,10 @@ class MainWindow(QMainWindow):
         if self.unavailable:
             n = len(self.unavailable)
             text += f" · {n} folder{'s' if n > 1 else ''} not connected"
+        away = tuple(os.path.join(folder, "") for folder in self.unavailable)
+        missing = sum(not path.startswith(away) for path in self.library.missing_paths())
+        if missing:
+            text += f" · {missing:,} tagged file{'s' if missing > 1 else ''} missing (Edit → Manage Tags)"
         self.status_label.setText(text)
 
     # ---- selection & editing ----

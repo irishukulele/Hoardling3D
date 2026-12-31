@@ -11,12 +11,13 @@ by a stand-in, because an offscreen window has no OpenGL.
 
 Covered: the Settings window, view modes and list sorting, full-screen preview, menus and hover text, the Support menu and
 bug report window, the sidebar logo, searching
-names and READMEs, tags, G-code (binary too, if libbgcode is installed), and a library folder on a "drive" that is unplugged and plugged back in.
+names and READMEs, tags, the tag manager, G-code (binary too, if libbgcode is installed), and a library folder on a "drive" that is unplugged and plugged back in.
 """
 
 import base64
 import os
 import shutil
+import sqlite3
 import struct
 import sys
 import tempfile
@@ -27,12 +28,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import trimesh  # noqa: E402
-from PySide6.QtCore import QBuffer, QEventLoop, QMimeData, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import QBuffer, QEventLoop, QItemSelectionModel, QMimeData, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QWidget  # noqa: E402
 
 import hoardling.app as app_module  # noqa: E402
-from hoardling import desktop, gcode, settings  # noqa: E402
+from hoardling import desktop, gcode, settings, tags as tag_manager  # noqa: E402
+from hoardling.library import Library, tag_query  # noqa: E402
 from hoardling.loader import load_mesh, mesh_stats  # noqa: E402
 from hoardling.app import Qt  # noqa: E402
 
@@ -230,6 +232,167 @@ def check_settings(w, drive, root):
     assert settle(lambda: w.thumbs.usage()[0] > 0 and w.thumbs.pending_count() == 0), "thumbnails not made again"
     dialog.close()
     print("settings: ok")
+
+
+def check_tag_library(root):
+    """Tags across a library: replacing, and keeping them for files that go missing. No windows or files involved."""
+    db = root / "tags" / "library.sqlite3"
+    db.parent.mkdir()
+    old = sqlite3.connect(db)  # as versions up to 0.3.0 made it
+    old.execute("CREATE TABLE pending_restore (path TEXT PRIMARY KEY, tags TEXT NOT NULL, favorite INTEGER NOT NULL)")
+    old.execute("INSERT INTO pending_restore VALUES ('/elsewhere/old.stl', 'petg', 0)")
+    old.commit()
+    old.close()
+    lib = Library(db)
+    folder = lib.add_folder(str(root / "models"))
+    path = lambda name: os.path.join(folder, *name.split("/"))  # noqa: E731
+    files = {"a.stl": (100, 1.0), "b.stl": (200, 2.0), "left.stl": (300, 3.0), "right.stl": (300, 3.0), "plate.stl": (5, 5.0)}
+    scan = lambda: lib.sync_folder(folder, [(path(n), *v) for n, v in files.items()])  # noqa: E731
+    tagged = lambda name: lib.get(path(name))["tags"]  # noqa: E731
+    found = lambda text: sorted(r["name"] for r in lib.search(text))  # noqa: E731
+    scan()
+    lib.update(path("a.stl"), tags="PLA, Gift")
+    lib.update(path("b.stl"), tags='pla, 1/4" bolt, two words', favorite=1)
+    lib.update(path("left.stl"), tags="Pla+")
+
+    assert found("pla") == ["a", "b", "left", "plate"] and found("tag:PLA") == ["a", "b"], found("tag:PLA")
+    for tag in ['1/4" bolt', "two words"]:
+        assert found(tag_query(tag)) == ["b"], tag
+    assert found(tag_query("two words") + " left") == [] and found('tag:"two') == []
+    assert dict(lib.tag_counts())["petg"] == 0 and "petg" not in lib.all_tags()
+
+    lib.replace_tags(["gift", "PLA"], "Pla")  # merged: no repeats, every spelling the same, others left alone
+    assert (tagged("a.stl"), tagged("b.stl"), tagged("left.stl")) == ("Pla", 'Pla, 1/4" bolt, two words', "Pla+")
+    lib.replace_tags(["pla"], None)
+    assert tagged("a.stl") == "" and tagged("b.stl") == '1/4" bolt, two words' and lib.count_tagged(["PLA+", "two words"]) == 2
+    lib.restore_from_backup()
+    assert tagged("a.stl") == "Pla" and lib.missing_paths() == ["/elsewhere/old.stl"]
+
+    # Moved, renamed, and deleted next to a twin from the same download: only the first two are recognized.
+    files["sub/a.stl"], files["renamed.stl"] = files.pop("a.stl"), files.pop("b.stl")
+    del files["left.stl"]
+    scan()
+    match = {os.path.basename(r["path"]): r["match"] for r in lib.missing()}
+    assert match == {"a.stl": path("sub/a.stl"), "b.stl": path("renamed.stl"), "left.stl": None, "old.stl": None}, match
+    lib.update(path("sub/a.stl"), tags="new")
+    lib.relink([(r["path"], r["match"]) for r in lib.missing() if r["match"]])
+    assert tagged("sub/a.stl") == "new, Pla" and lib.get(path("renamed.stl"))["favorite"] == 1
+    files["left.stl"] = (300, 3.0)  # comes back by itself
+    scan()
+    assert tagged("left.stl") == "Pla+" and lib.missing_paths() == ["/elsewhere/old.stl"]
+    lib.forget_missing(["/elsewhere/old.stl"])
+    assert not lib.missing()
+    lib.restore_from_backup()
+    assert lib.missing_paths() == ["/elsewhere/old.stl"], "forgetting can't be undone"
+    del files["left.stl"]
+    scan()
+    lib.remove_folders([folder])
+    assert lib.missing_paths() == ["/elsewhere/old.stl"], "a removed folder's missing files were kept"
+    lib.restore_from_backup()
+    assert path("left.stl") in lib.missing_paths()
+    # A file dialog can spell é another way than the disk does.
+    (root / "tags" / "Cafe\u0301").mkdir()
+    (root / "tags" / "Cafe\u0301" / "x.stl").write_text("")
+    lib.add_folder(str(root / "tags"))
+    on_disk = os.path.join(root, "tags", next(n for n in os.listdir(root / "tags") if n.startswith("Caf")), "x.stl")
+    assert lib.locate(root / "tags" / "Caf\u00e9" / "x.stl") == (on_disk, str(root / "tags"))
+    lib.conn.close()
+    print("tag library: ok")
+
+
+def check_tag_manager(w, drive, root):
+    """The tag manager window, on real files: sun_gear is moved and gets its tags back."""
+    lib, gear = w.library, str(drive / "Gears" / "sun_gear.stl")
+    lib.update(gear, tags="brass, steal")
+    w.refresh()
+    dialog = tag_manager.TagManagerDialog(w)
+    dialog.show()
+    rows = lambda: [dialog.proxy.index(i, 0).data() for i in range(dialog.proxy.rowCount())]  # noqa: E731
+    assert rows() == ["brass", "button plug", "PETG", "steal"], rows()
+
+    def pick(*tags):
+        dialog.view.clearSelection()
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        for tag in tags:
+            dialog.view.selectionModel().select(dialog.proxy.index(rows().index(tag), 0), flags)
+
+    buttons = lambda: [b.isEnabled() for b in  # noqa: E731
+                       (dialog.rename_button, dialog.merge_button, dialog.delete_button, dialog.show_button)]
+    assert buttons() == [False] * 4
+    real = QInputDialog.getText, QInputDialog.getItem, QMessageBox.question, QFileDialog.getOpenFileName
+    asked = []
+    QMessageBox.question = lambda *args: asked.append(args[2]) or QMessageBox.StandardButton.Ok
+    try:
+        pick("steal")
+        assert buttons() == [True, False, True, True], buttons()
+        QInputDialog.getText = lambda *args, **kw: ("steel", True)
+        dialog.rename_button.click()
+        assert lib.get(gear)["tags"] == "brass, steel" and rows() == ["brass", "button plug", "PETG", "steel"], rows()
+        assert "steel" in w.details.tags.completions.stringList() and not asked
+        pick("brass", "steel")
+        assert buttons() == [False, True, True, False], buttons()
+        QInputDialog.getItem = lambda *args: ("brass", True)
+        dialog.merge_button.click()
+        assert lib.get(gear)["tags"] == "brass"
+
+        moved = drive / "Moved" / "sun_gear.stl"
+        moved.parent.mkdir()
+        shutil.move(gear, moved)  # keeps its size and date
+        w.rescan()
+        assert settle(lambda: lib.missing_paths() == [gear]), lib.missing_paths()
+        w._update_status()
+        assert "1 tagged file missing" in w.status_label.text(), w.status_label.text()
+        dialog.reload()
+        assert dialog.tabs.tabText(1) == "Missing Files (1)" and dialog.missing.topLevelItem(0).text(2) == str(moved)
+        dialog.relink_all_button.click()
+        assert lib.get(str(moved))["tags"] == "brass" and dialog.missing.topLevelItemCount() == 0
+
+        # Relink by hand: to a file outside the library, whose folder is added; and one with another name is asked about.
+        outside = root / "Desktop" / "Zahnräder"
+        outside.mkdir(parents=True)
+        away = outside / "sun_gear.stl"
+        shutil.move(moved, away)
+        w.rescan()
+        assert settle(lambda: lib.missing_paths() == [str(moved)] and dialog.missing.topLevelItemCount() == 1)
+        assert dialog.missing.topLevelItem(0).text(2) == "Not found"
+        QFileDialog.getOpenFileName = lambda *args: (str(away), "")
+        QMessageBox.question = lambda *args: asked.append(args[2]) or QMessageBox.StandardButton.Cancel
+        dialog.missing.topLevelItem(0).setSelected(True)
+        dialog.relink_button.click()
+        assert str(outside) in asked[-1] and lib.missing_paths() == [str(moved)] and len(lib.folders()) == 1
+        dialog.relink_to(str(moved), str(drive / "Gears" / "ring_gear.stl"))
+        assert "you chose “ring_gear.stl”" in asked[-1], asked[-1]
+        assert lib.missing_paths() == [str(moved)]
+        QMessageBox.question = lambda *args: asked.append(args[2]) or QMessageBox.StandardButton.Ok
+        dialog.relink_button.click()
+        assert settle(lambda: (lib.get(str(away)) or {}).get("tags") == "brass" and not lib.missing_paths()), lib.missing_paths()
+        assert str(outside) in lib.folders() and settle(lambda: dialog.missing.topLevelItemCount() == 0)
+        shutil.move(away, moved)  # back into the library folder
+        w.rescan([str(outside)])  # now empty, so it counts as not connected and keeps its models
+        assert settle(lambda: str(outside) in w.unavailable)
+        w.remove_folders([str(outside)])
+        w.rescan()
+        assert settle(lambda: lib.get(str(moved)))
+        lib.update(str(moved), tags="brass")
+        w.tags_changed()
+        dialog.reload()
+        asked.clear()
+
+        w.type_filter.setCurrentIndex(1)
+        pick("brass")
+        dialog.show_button.click()
+        wait(400)
+        assert [r["path"] for r in w.models.rows] == [str(moved)] and w.search.text() == 'tag:"brass"'
+        w.search.setText("")
+        pick("brass")
+        dialog.delete_button.click()
+        assert lib.get(str(moved))["tags"] == "" and rows() == ["button plug", "PETG"], rows()
+        assert len(asked) == 1 and "from 1 model?" in asked[-1], asked
+    finally:
+        QInputDialog.getText, QInputDialog.getItem, QMessageBox.question, QFileDialog.getOpenFileName = real
+    dialog.close()
+    assert settle(lambda: len(w.models.rows) == 6 and not w.scan_thread.isRunning() and not w.indexer.isRunning())
+    print("tag manager: ok")
 
 
 def run(root):
@@ -451,6 +614,9 @@ def run(root):
     w.search.setText("")
     wait(400)
     print("tags: ok")
+
+    check_tag_library(root)
+    check_tag_manager(w, drive, root)
 
     # Unplug the drive: nothing deleted, models greyed out. Plug it back in: rescanned, tags kept.
     shutil.move(str(drive), str(parked))
