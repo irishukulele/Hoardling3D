@@ -5,6 +5,19 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 
 <!-- version list -->
 
+## v0.2.0 (2026-12-31)
+
+### Continuous Integration
+
+- Pin the Tests workflow's actions and add Dependabot
+  ([`04c339d`](https://github.com/irishukulele/Hoardling3D/commit/04c339df8f9bfe699b82ae295557f9c95c6ba184))
+
+### Features
+
+- Read G-code and binary G-code ([#1](https://github.com/irishukulele/Hoardling3D/pull/1),
+  [`096ab88`](https://github.com/irishukulele/Hoardling3D/commit/096ab88c6ccd520a1308417a206ff9f6138f62fc))
+
+
 ## v0.1.0 (2026-12-30)
 
 The first tagged version. Everything up to here:
