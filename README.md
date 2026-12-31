@@ -11,7 +11,7 @@ A desktop app to organize, browse, find and view your 3D printing files.
 ## Features
 
 - **Library folders**: add folders with the toolbar button or by dragging them onto the window. Subfolders are scanned too.
-- **Thumbnail grid** of every model, rendered in the background and cached, in small, medium or large (⌘2, ⌘3, ⌘4).
+- **Thumbnail grid** of every model, rendered in the background and cached, in small, medium or large (⌘2, ⌘3, ⌘4), each labeled with its file type.
 - **List view** (⌘1), like Finder's: name, dimensions, size, kind, date modified and tags. Click a column header to sort.
 - **Full-screen preview**: click the dragon button or press Space. Use ← → to step through your models and Esc to leave.
 - **Search everything** about a model: its name, tags and folder, the title, designer, description and part names stored inside the file (3MF, STL, OBJ, STEP, PLY, glTF), notes and PDFs bundled inside 3MF projects, and the READMEs, text, HTML and PDF files in its folder or the folders above it. Filter by file type and sort by name, newest or largest.

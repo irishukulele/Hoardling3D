@@ -211,6 +211,12 @@ def run(root):
         if mode != "list":  # room for at least two lines of the name under the thumbnail
             room = w.grid.visualRect(w.models.index(0, 0)).height() - app_module.GRID_SIZES[mode]
             assert room >= 2 * w.grid.fontMetrics().lineSpacing(), (mode, room)
+            view = w.grid.viewport().grab().toImage()  # the file type box is drawn on the thumbnail
+            cell, scale = w.grid.visualRect(w.models.index(0, 0)), view.devicePixelRatio()
+            size = app_module.GRID_SIZES[mode]
+            fill = sum(view.pixelColor(int(x * scale), int(y * scale)) == app_module.BADGE_FILL
+                       for x in range(cell.center().x(), cell.right()) for y in range(cell.top() + size // 2, cell.top() + size + 4))
+            assert fill > 50, (mode, fill)
     label = app_module.NameLabel()  # long names wrap, and copy without the invisible break points
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     label.setText("a_long_name_" * 20)

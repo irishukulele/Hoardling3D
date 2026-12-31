@@ -19,6 +19,7 @@ from PySide6.QtCore import (
     QLocale,
     QModelIndex,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
     QSettings,
@@ -35,10 +36,13 @@ from PySide6.QtGui import (
     QActionGroup,
     QColor,
     QDesktopServices,
+    QFontDatabase,
+    QFontMetrics,
     QIcon,
     QKeySequence,
     QPainter,
     QPalette,
+    QPen,
     QPixmap,
     QShortcut,
 )
@@ -64,7 +68,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStackedWidget,
+    QStyle,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QToolBar,
     QToolButton,
     QTreeView,
@@ -101,6 +107,9 @@ LIST_ICON_SIZE = 28
 COLUMNS = ["Name", "Dimensions", "Size", "Kind", "Date Modified", "Tags"]
 NAME, DIMS, SIZE, KIND, MODIFIED, TAGS = range(len(COLUMNS))
 UNAVAILABLE_GREY = QColor("#9a9aa2")
+# The file type shown on each thumbnail in the grid.
+BADGE_FILL, BADGE_BORDER, BADGE_TEXT = QColor("#e6e6e9"), QColor("#a0a0a6"), QColor("#4a4a50")
+BADGE_FONT = 11  # pixels
 AVAILABILITY_CHECK_MS = 15_000  # how often to look for folders coming and going (network shares, drives)
 
 
@@ -203,9 +212,31 @@ class NameLabel(QLabel):
 
 
 class GridDelegate(QStyledItemDelegate):
-    """Draws grid items with names that wrap at underscores and dashes, all in cells of the same size."""
+    """Draws grid items with names that wrap at underscores and dashes, all in cells of the same size, and
+    the file type in a small box at the lower right of each thumbnail."""
 
     cell = QSize()
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        style = option.widget.style() if option.widget else QApplication.style()
+        icon = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, item, option.widget)
+        ext = index.data(Qt.ItemDataRole.UserRole)["ext"]
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font.setPixelSize(BADGE_FONT)
+        text = QFontMetrics(font).size(0, ext)
+        box = QRectF(0, 0, text.width() + 8, text.height() + 2)
+        box.moveBottomRight(QPointF(icon.right() - 1.5, icon.bottom() - 1.5))  # on half points, so the line is crisp
+        painter.save()
+        painter.setFont(font)
+        painter.setPen(QPen(BADGE_BORDER, 1))
+        painter.setBrush(BADGE_FILL)
+        painter.drawRect(box)
+        painter.setPen(BADGE_TEXT)
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, ext)
+        painter.restore()
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
