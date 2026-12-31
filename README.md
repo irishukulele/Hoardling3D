@@ -8,6 +8,10 @@
 
 A desktop app to organize, browse, find and view your 3D printing files.
 
+![Hoardling3D showing a grid of models, with a dragon egg in the 3D viewer and its details](docs/images/main.png)
+
+> **Hoardling3D is in beta.** It works, and it never changes your model files, but expect some rough edges. [What to try and how to report problems](#beta-testing)
+
 ## Features
 
 - **Library folders**: add folders with the toolbar button or by dragging them onto the window. Subfolders are scanned too. Hoardling3D opens to its dragon until you choose a folder in the sidebar or search; **No folder selected**, at the top of the sidebar, takes you back there.
@@ -29,9 +33,50 @@ A desktop app to organize, browse, find and view your 3D printing files.
 
 Supported formats: STL, 3MF, OBJ, STEP/STP, PLY, OFF, GLB/GLTF, G-code (`.gcode`) and Prusa's binary G-code (`.bgcode`, see [below](#binary-g-code)).
 
-## Getting started
+![The list view, showing only STL and G-code files, with a sliced vase and its print time and filament](docs/images/gcode.png)
 
-You need 64-bit **Python 3.11, 3.12, 3.13 or 3.14** from [python.org](https://www.python.org/downloads/).
+## Beta testing
+
+Thanks for trying Hoardling3D early! [Download it](#download), add a folder or two, and use it the way you normally would. These are the things I'd most like to hear about:
+
+- **Installing**: did it work the first time? Which step was confusing?
+- **Your files**: is anything missing, slow to open, or drawn wrong? Which slicer or program made it?
+- **Big libraries and network drives**: how many files do you have, and how long did the first scan take?
+- **Finding things**: did search find what you expected?
+- **Tags**: do they survive you moving, renaming and unplugging things?
+
+**To report a problem or suggest something**, use **Support → Report a Bug or Request a Feature…** in the app. It fills in a GitHub issue for you to look over and send, which needs a free GitHub account.
+
+What to know first:
+
+- Your computer will warn you the first time you open it: see [Download](#download).
+- It has been tested with 50,000 made-up models, but not yet with a very large real library, or with backups copied to a real network drive.
+- The dimensions of a G-code file appear only once you've opened it in the viewer.
+- Your model files are only ever read. Your tags and favorites are [backed up automatically](#backup).
+
+To update, download and install the new version over the old one. Your library, tags and settings are kept, because they're [stored elsewhere](#where-data-lives).
+
+## Download
+
+Get the file for your computer from the [latest release](https://github.com/irishukulele/Hoardling3D/releases/latest). Everything is included; you don't need Python.
+
+| Computer | File | To install |
+|---|---|---|
+| Mac with Apple silicon (M1 or later) | `…-Mac-Apple-Silicon.dmg` | Open it and drag Hoardling3D to Applications |
+| Mac with an Intel processor | `…-Mac-Intel.dmg` | The same |
+| Windows 10 or 11 (64-bit) | `…-Windows-Setup.exe` | Run it. It installs for you only, without an administrator's password |
+| Linux (64-bit Intel or AMD) | `…-Linux-x86_64.AppImage` | Allow it to run (`chmod +x`, or in the file's properties), then open it |
+
+**The first time you open it, your computer will warn you** that it doesn't know who made it, because the app isn't signed with a paid developer certificate:
+
+- **Mac**: click **Done**, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+- **Windows**: click **More info**, then **Run anyway**.
+
+`SHA256SUMS.txt` in the release has each file's checksum, if you want to check your download. On Linux, if nothing happens, start it from a terminal to see what's missing.
+
+## Running it from the source code
+
+This is for making changes, or if there's no download for your computer. You need 64-bit **Python 3.11, 3.12, 3.13 or 3.14** from [python.org](https://www.python.org/downloads/).
 
 ### Mac
 
@@ -63,7 +108,7 @@ Double-click **`setup.bat`** once. It creates `.venv`, installs the packages and
 
 ### Binary G-code
 
-`.bgcode` files are read with Prusa's [libbgcode](https://github.com/prusa3d/libbgcode). Setup compiles it, which needs git and a C++ compiler: Xcode's command line tools on a Mac (`xcode-select --install`), Visual Studio Build Tools with "Desktop development with C++" on Windows, or `build-essential` on Ubuntu. If that doesn't work, setup carries on and only `.bgcode` files won't open. Run setup again once you have a compiler.
+`.bgcode` files are read with Prusa's [libbgcode](https://github.com/prusa3d/libbgcode). The downloads include it. From the source code, setup compiles it, which needs git and a C++ compiler: Xcode's command line tools on a Mac (`xcode-select --install`), Visual Studio Build Tools with "Desktop development with C++" on Windows, or `build-essential` on Ubuntu. If that doesn't work, setup carries on and only `.bgcode` files won't open. Run setup again once you have a compiler.
 
 libbgcode has its own license (AGPL-3.0) and isn't covered by Hoardling3D's; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
@@ -136,7 +181,7 @@ In plain words (the [license](LICENSE.md) is what counts):
 - **You can** change the code, build your own copy, and share your changes, as long as the license and copyright notice go with them.
 - **You can't** use it to compete with Hoardling3D: no selling it, rebranding it, or making a rival file organizer from it, free or paid.
 
-The license covers Hoardling3D's own code, not the libraries it uses. In particular, **Prusa's libbgcode is not included in this license**: it is a separate, optional download under the AGPL-3.0. See [THIRD_PARTY.md](THIRD_PARTY.md).
+The license covers Hoardling3D's own code, not the libraries it uses. In particular, **Prusa's libbgcode is not included in this license**: it is Prusa Research's, under the AGPL-3.0, whether it came with the download or was installed by setup. See [THIRD_PARTY.md](THIRD_PARTY.md).
 
 Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms? Open an issue.
 
@@ -161,6 +206,7 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `setup.sh`, `run.sh` | Mac and Linux: set up, start |
 | `setup.bat`, `run.bat` | Windows: set up, start |
 | `tools/mac/make_app.py` | Builds Hoardling3D.app |
+| `tools/installer/` | Makes the Mac, Windows and Linux downloads (`build.py`) and tests them |
 | `tools/windows/make_shortcut.py` | Makes the Start menu and desktop shortcuts, and `icon.ico` |
 | `assets/logo-mark-1024.png` | The logo: the one source picture every icon is made from |
 | `tools/make_icons.py` | Makes the app icon, `icon.ico` and the README wordmark from the logo. To change the logo, replace `assets/logo-mark-1024.png` and run it (and `./run.sh` rebuilds the Mac app's icon) |
@@ -169,6 +215,7 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `requirements.txt`, `requirements-bgcode.txt` | The packages setup installs; the second is optional (libbgcode) |
 | `THIRD_PARTY.md` | Licenses of the libraries Hoardling3D uses |
 | `.github/workflows/tests.yml` | Runs the smoke test on Windows, macOS and Linux |
+| `.github/workflows/installers.yml` | Makes the downloads for each release |
 | `.github/workflows/release.yml`, `pyproject.toml` | Versioning: works out each new version from commit messages, updates `CHANGELOG.md`, tags it and publishes a GitHub Release |
 | `CHANGELOG.md` | What changed in each version |
 | `.github/dependabot.yml` | Monthly pull requests for new versions of the pinned packages and actions |
