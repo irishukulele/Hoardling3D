@@ -23,7 +23,9 @@ A desktop app to organize, browse, find and view your 3D printing files.
 - **Support menu**: **Report a Bug or Request a Feature…** opens a short form (with room for a pasted or dragged-in screenshot) and then GitHub's New issue page with your report filled in; the screenshot is put on the clipboard so you can paste it into the page. Also a link to this project's source code, and **☕ Buy Me a Coffee** (also on the toolbar) if Hoardling3D saves you some time.
 - **Open in your slicer** (or the default app) and **Show in Finder** (Explorer on Windows).
 
-Supported formats: STL, 3MF, OBJ, STEP/STP, PLY, OFF, GLB/GLTF.
+- **Sliced files**: G-code shows the slicer's own preview picture, and its printer, print time, filament and layer height in the details panel and in search. The 3D viewer shows the printed lines; dimensions appear once you've opened the file there.
+
+Supported formats: STL, 3MF, OBJ, STEP/STP, PLY, OFF, GLB/GLTF, G-code (`.gcode`) and Prusa's binary G-code (`.bgcode`, see [below](#binary-g-code)).
 
 ## Getting started
 
@@ -56,6 +58,12 @@ Double-click **`setup.bat`** once. It creates `.venv`, installs the packages and
 ### Linux
 
 `./setup.sh`, then `./run.sh`, as on a Mac. Qt needs the usual desktop libraries (on Ubuntu: `libegl1 libgl1 libxkbcommon0 libfontconfig1`).
+
+### Binary G-code
+
+`.bgcode` files are read with Prusa's [libbgcode](https://github.com/prusa3d/libbgcode). Setup compiles it, which needs git and a C++ compiler: Xcode's command line tools on a Mac (`xcode-select --install`), Visual Studio Build Tools with "Desktop development with C++" on Windows, or `build-essential` on Ubuntu. If that doesn't work, setup carries on and only `.bgcode` files won't open. Run setup again once you have a compiler.
+
+libbgcode has its own license (AGPL-3.0) and isn't covered by Hoardling3D's; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ### Keyboard shortcuts
 
@@ -116,6 +124,8 @@ In plain words (the [license](LICENSE.md) is what counts):
 - **You can** change the code, build your own copy, and share your changes, as long as the license and copyright notice go with them.
 - **You can't** use it to compete with Hoardling3D: no selling it, rebranding it, or making a rival file organizer from it, free or paid.
 
+The license covers Hoardling3D's own code, not the libraries it uses. In particular, **Prusa's libbgcode is not included in this license**: it is a separate, optional download under the AGPL-3.0. See [THIRD_PARTY.md](THIRD_PARTY.md).
+
 Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms? Open an issue.
 
 ## Project layout
@@ -126,6 +136,7 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `hoardling/library.py` | SQLite catalog, folder scanning, backup |
 | `hoardling/indexer.py` | Reads embedded metadata and documents into the search index |
 | `hoardling/loader.py` | Reads every format into a triangle mesh |
+| `hoardling/gcode.py` | Reads G-code and binary G-code: settings, preview picture, printed lines |
 | `hoardling/thumbnails.py` | Background thumbnail renderer and cache |
 | `hoardling/viewer.py` | Interactive 3D viewer (VTK/pyvista) |
 | `hoardling/desktop.py` | Everything that differs between Mac, Windows and Linux: file browser, drives, taskbar identity |
@@ -139,6 +150,8 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `tools/make_icons.py` | Makes the app icon, `icon.ico` and the README wordmark from the logo. To change the logo, replace `assets/logo-mark-1024.png` and run it (and `./run.sh` rebuilds the Mac app's icon) |
 | `tests/test_smoke.py` | Offscreen smoke test |
 | `LICENSE.md`, `CONTRIBUTING.md` | The license (PolyForm Shield 1.0.0) and how to contribute |
+| `requirements.txt`, `requirements-bgcode.txt` | The packages setup installs; the second is optional (libbgcode) |
+| `THIRD_PARTY.md` | Licenses of the libraries Hoardling3D uses |
 | `.github/workflows/tests.yml` | Runs the smoke test on Windows, macOS and Linux |
 | `.github/workflows/release.yml`, `pyproject.toml` | Versioning: works out each new version from commit messages, updates `CHANGELOG.md`, tags it and publishes a GitHub Release |
 | `CHANGELOG.md` | What changed in each version |

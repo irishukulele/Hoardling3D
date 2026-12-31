@@ -4,9 +4,11 @@ from pathlib import Path
 
 import numpy as np
 
+from hoardling.gcode import GCODE_EXTS, load_gcode
+
 MESH_EXTS = {".stl", ".obj", ".3mf", ".ply", ".off", ".glb", ".gltf"}
 CAD_EXTS = {".step", ".stp"}
-SUPPORTED_EXTS = MESH_EXTS | CAD_EXTS
+SUPPORTED_EXTS = MESH_EXTS | CAD_EXTS | GCODE_EXTS
 
 
 class LoadError(Exception):
@@ -18,6 +20,8 @@ def load_mesh(path):
     ext = Path(path).suffix.lower()
     if ext in CAD_EXTS:
         return _load_step(path)
+    if ext in GCODE_EXTS:
+        return load_gcode(path)
     if ext not in MESH_EXTS:
         raise LoadError(f"Unsupported file type: {ext}")
 

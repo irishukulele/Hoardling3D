@@ -3,7 +3,7 @@
 Two sources feed the search index:
 
 * Model metadata: titles (shown as the model's name), designers, descriptions and object names embedded in
-  3MF, STL, OBJ, STEP, PLY and glTF files, plus notes and PDFs bundled inside
+  3MF, STL, OBJ, STEP, PLY and glTF files, the slicer's settings in G-code, plus notes and PDFs bundled inside
   3MF projects. Only the start of each file is read, so this stays fast.
 * Documents: READMEs, text, Markdown, HTML and PDF files in the library folders.
   A document applies to every model in its folder and the folders below it.
@@ -25,6 +25,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
+
+from hoardling.gcode import gcode_meta
 
 DOC_EXTS = {".txt", ".md", ".markdown", ".pdf", ".html", ".htm"}
 
@@ -281,6 +283,8 @@ _META_READERS = {
     "stp": _step_meta,
     "glb": _glb_meta,
     "gltf": _gltf_meta,
+    "gcode": gcode_meta,
+    "bgcode": gcode_meta,
 }
 
 

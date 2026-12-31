@@ -8,6 +8,9 @@ where py >nul 2>nul || (echo Python was not found. Install it from https://www.p
 py -3 -m venv .venv || goto :fail
 .venv\Scripts\python -m pip install --upgrade pip || goto :fail
 .venv\Scripts\python -m pip install -r requirements.txt || goto :fail
+echo.
+echo Building Prusa's libbgcode, to read .bgcode files (optional; takes a few minutes the first time)...
+.venv\Scripts\python -m pip install -r requirements-bgcode.txt || echo Could not build libbgcode, so .bgcode files won't open. Everything else works. See "Binary G-code" in the README.
 .venv\Scripts\python tools\windows\make_shortcut.py || goto :fail
 echo.
 echo Done. Start Hoardling3D from the Start menu, or with run.bat

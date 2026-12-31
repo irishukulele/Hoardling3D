@@ -7,4 +7,8 @@ PYTHON="${PYTHON:-python3}"
 .venv/bin/python -m pip install --upgrade pip || exit 1
 .venv/bin/python -m pip install -r requirements.txt || exit 1
 echo
+echo "Building Prusa's libbgcode, to read .bgcode files (optional; takes a few minutes the first time)..."
+.venv/bin/python -m pip install -r requirements-bgcode.txt ||
+    echo "Could not build libbgcode, so .bgcode files won't open. Everything else works. See \"Binary G-code\" in the README."
+echo
 echo "Done. Start Hoardling3D with ./run.sh"

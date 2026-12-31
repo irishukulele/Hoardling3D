@@ -12,6 +12,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 
+from hoardling.gcode import GCODE_EXTS, picture
 from hoardling.loader import load_mesh, mesh_stats
 
 THUMB_SIZE = 256
@@ -84,6 +85,17 @@ def render_thumbnail(verts, faces, size=THUMB_SIZE):
     return image.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
 
 
+def fit_picture(image, size=THUMB_SIZE):
+    """A picture from inside a file, scaled to fit a transparent square thumbnail."""
+    out = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    out.fill(Qt.GlobalColor.transparent)
+    scaled = image.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    painter = QPainter(out)
+    painter.drawImage((size - scaled.width()) // 2, (size - scaled.height()) // 2, scaled)
+    painter.end()
+    return out
+
+
 class _Signals(QObject):
     done = Signal(str, bool, object)  # path, ok, stats dict or error message
 
@@ -95,6 +107,13 @@ class _ThumbJob(QRunnable):
 
     def run(self):
         try:
+            if Path(self.path).suffix.lower() in GCODE_EXTS:
+                # Use the slicer's own picture; reading the whole print is slow, so that waits until it's opened.
+                image = picture(self.path)
+                if image is not None:
+                    fit_picture(image).save(str(self.out_path), "PNG")
+                    self.signals.done.emit(self.path, True, {})
+                    return
             verts, faces = load_mesh(self.path)
             render_thumbnail(verts, faces).save(str(self.out_path), "PNG")
             self.signals.done.emit(self.path, True, mesh_stats(verts, faces))

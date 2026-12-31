@@ -71,6 +71,7 @@ from PySide6.QtWidgets import (
 )
 
 from hoardling import __version__, desktop, feedback
+from hoardling.gcode import GCODE_EXTS
 from hoardling.indexer import IndexThread
 from hoardling.library import SORTS, AvailabilityThread, Library, ScanThread
 from hoardling.loader import mesh_stats
@@ -84,6 +85,7 @@ TYPE_FILTERS = {
     "3MF": ["3mf"],
     "OBJ": ["obj"],
     "STEP": ["step", "stp"],
+    "G-code": ["gcode", "bgcode"],
     "Other": ["ply", "off", "glb", "gltf"],
 }
 ALL_MODELS, FAVORITES = "__all__", "__favorites__"
@@ -605,7 +607,10 @@ class DetailsPanel(QWidget):
         self.kind.setText(row["ext"].upper())
         self.size.setText(human_size(row["size"]))
         self.dims.setText(format_dims(row))
-        self.tris.setText("…" if row.get("tris") is None else f"{row['tris']:,}")
+        if f".{row['ext']}" in GCODE_EXTS:
+            self.tris.setText("—")  # printed lines, not a mesh
+        else:
+            self.tris.setText("…" if row.get("tris") is None else f"{row['tris']:,}")
         self.folder.setText(str(Path(row["path"]).parent) + ("" if connected else "  (not connected)"))
         docs = self.docs_for(row["path"])
         self.docs.setText(
@@ -1027,7 +1032,9 @@ class MainWindow(QMainWindow):
         box.setText(f"<h3>{APP_NAME} {__version__}</h3><p><i>Every maker needs a Hoardling.</i></p>"
                     "<p>Organize, browse, find and view your 3D printing files.</p>"
                     "<p>Copyright © 2026 Jim Callahan.<br>Licensed under the "
-                    f'<a href="{feedback.REPO_URL}/blob/main/LICENSE.md">PolyForm Shield License 1.0.0</a>.</p>')
+                    f'<a href="{feedback.REPO_URL}/blob/main/LICENSE.md">PolyForm Shield License 1.0.0</a>.</p>'
+                    "<p>Binary G-code is read with Prusa's libbgcode, which has its own license (AGPL-3.0): "
+                    f'<a href="{feedback.REPO_URL}/blob/main/THIRD_PARTY.md">third-party software</a>.</p>')
         box.exec()
 
     def _build_status(self):

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from hoardling.gcode import bgcode_available
 from hoardling.indexer import DOC_EXTS, fts_query
 from hoardling.loader import SUPPORTED_EXTS
 
@@ -112,6 +113,9 @@ class Library:
             if "title" not in have:
                 # Read every model again once, to pick up the titles inside the files.
                 self.conn.execute("UPDATE models SET indexed = NULL")
+            if bgcode_available():
+                # Read binary G-code again if it was indexed before libbgcode was installed.
+                self.conn.execute("UPDATE models SET indexed = NULL WHERE ext = 'bgcode' AND meta = ''")
         self._normalize_folders()
 
     def _normalize_folders(self):
