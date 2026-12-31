@@ -950,8 +950,46 @@ def run(root):
     assert w.library.count() == 6
     w.sidebar.setCurrentRow(1)
     assert len(w.models.rows) == 6 and w.center.currentWidget() is w._items_view()
-    w.close()
     print("opening page: ok")
+
+    # With very many models, the ones to show are found in the background.
+    app_module.MANY_MODELS = 0
+    found = lambda: w._search is None and w._search_running is None  # noqa: E731
+    w.search.setText("gear")
+    w._on_search()
+    assert w._search is not None and "Loading" in w.showing.text.text()
+    assert settle(found) and names() == ["ring_gear", "sun_gear"], names()
+    w.search.setText("wings")
+    w._on_search()
+    w.search.setText("")
+    w._on_search()  # replaces the one before, which hasn't finished
+    assert settle(found) and len(w.models.rows) == 6
+    # Something edited while it is searching isn't undone by older results.
+    w.refresh_soon()
+    path = w.models.rows[0]["path"]
+    w.library.update(path, tags="late")
+    w._on_thumbnail(path, {"dx": 1.0, "dy": 2.0, "dz": 3.0, "tris": 4})
+    assert settle(found) and w.models.rows[0]["tags"] == "late" and w.models.rows[0]["dx"] == 1.0, w.models.rows[0]
+    w.library.update(path, tags="")
+    # A scan saves in the background: new and deleted files, and a document that describes models already there.
+    extra = drive / "Clips" / "spare_clip.stl"
+    shutil.copy(drive / "Clips" / "plain_clip.stl", extra)
+    (drive / "Clips" / "README.txt").write_text("Spring steel")
+    w.rescan()
+    assert settle(lambda: w.scan_thread.isFinished() and found() and len(w.models.rows) == 7)
+    assert w.library.docs_for(str(extra)) == w.library.docs_for(str(drive / "Clips/plain_clip.stl")) == [str(drive / "Clips/README.txt")]
+    extra.unlink()
+    (drive / "Clips" / "README.txt").unlink()
+    w.rescan()
+    assert settle(lambda: w.scan_thread.isFinished() and found() and len(w.models.rows) == 6)
+    assert w.library.docs_for(str(drive / "Clips/plain_clip.stl")) == []
+    changes = []
+    w.rescan()
+    w.scan_thread.scanned.connect(lambda folder, changed: changes.append(changed))
+    assert settle(lambda: w.scan_thread.isFinished() and changes) and changes == [False]
+    w.refresh_soon()
+    w.close()  # while it is searching
+    print("many models: ok")
 
 
 def isolate(settings_dir):

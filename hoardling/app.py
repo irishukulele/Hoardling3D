@@ -86,7 +86,7 @@ from PySide6.QtWidgets import (
 from hoardling import __version__, backups, desktop, feedback, settings, tags
 from hoardling.gcode import GCODE_EXTS
 from hoardling.indexer import IndexThread
-from hoardling.library import SORTS, AvailabilityThread, CopyBackupsThread, Library, ScanThread, split_tags
+from hoardling.library import SORTS, AvailabilityThread, CopyBackupsThread, Library, ScanThread, SearchThread, split_tags
 from hoardling.loader import mesh_stats
 from hoardling.thumbnails import THUMB_SIZE, ThumbnailManager
 from hoardling.viewer import ModelViewer
@@ -114,6 +114,8 @@ UNAVAILABLE_GREY = QColor("#9a9aa2")
 # The file type shown on each thumbnail in the grid.
 BADGE_FILL, BADGE_BORDER, BADGE_TEXT = QColor("#e6e6e9"), QColor("#a0a0a6"), QColor("#4a4a50")
 BADGE_FONT = 11  # pixels
+MANY_MODELS = 10_000  # with more than this in the library, find the ones to show in the background
+LAYOUT_BATCH = 5_000  # thumbnails placed in the grid at a time
 AVAILABILITY_CHECK_MS = 15_000  # how often to look for folders coming and going (network shares, drives)
 
 
@@ -315,6 +317,8 @@ class ModelTable(QAbstractTableModel):
         self._loading = QIcon(placeholder("Rendering…"))
         self._broken = QIcon(placeholder("No preview"))
 
+    refreshed = Signal()  # some of the rows shown have new contents. Cheaper than dataChanged for very many
+
     def set_rows(self, rows):
         old_paths = [r["path"] for r in self.rows]
         self._library_order = rows
@@ -322,8 +326,7 @@ class ModelTable(QAbstractTableModel):
             # Same models in the same order (e.g. a refresh while indexing): update in place,
             # so the view keeps its scroll position and selection.
             self._apply_sort()
-            if self.rows:
-                self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, len(COLUMNS) - 1))
+            self.refreshed.emit()
             return
         self.beginResetModel()
         self._apply_sort()
@@ -420,8 +423,7 @@ class ModelTable(QAbstractTableModel):
         """Change fields of several rows, with one repaint."""
         for row in rows:
             row.update({name: value(row) if callable(value) else value for name, value in fields.items()})
-        if self.rows:
-            self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, len(COLUMNS) - 1))
+        self.refreshed.emit()
 
     def row_at(self, index):
         return self.rows[index.row()] if index.isValid() else None
@@ -682,6 +684,9 @@ class ShowingBar(QWidget):
         layout.addWidget(self.text, 1)
         layout.addWidget(self.all_types)
         self.setFixedHeight(self.all_types.sizeHint().height() + 8)  # the same with and without the button
+
+    def show_loading(self):
+        self.text.setText("Loading…")
 
     def show_what(self, place, types, search, count):
         parts = [place, ", ".join(types) + " only" if types else "All file types"]
@@ -954,12 +959,19 @@ class MainWindow(QMainWindow):
         thumbnail_dir, self.thumbs_fallback = settings.thumbnail_dir(self.default_thumbnail_dir)
         self.thumbs = ThumbnailManager(thumbnail_dir, THUMB_SIZE, self)
         self.indexer = IndexThread(self.library.db_path, self)
-        self.indexer.batchSaved.connect(lambda: self.index_refresh_timer.start())
+        self.indexer.batchSaved.connect(self._on_index_batch)
         self.indexer.finished.connect(self._on_index_finished)
         self._closing = False
         self.thumbs.ready.connect(self._on_thumbnail)
         self.scan_thread = None
         self._scan_queue = []
+        self._search = None  # the SearchThread whose models are to be shown; it waits for the one running
+        self._search_running = None
+        self._query_shown = None
+        self._model_count = 0
+        self._found_stats = {}  # dimensions saved since that search began
+        self._stats_changes = 0
+        self._indexed_any = self._indexed_names = False  # since the models were last refreshed
         self.unavailable = set()  # library folders that are missing, e.g. on a drive that is not connected
         self._availability_thread = None
         self.view_mode = "medium"
@@ -970,6 +982,7 @@ class MainWindow(QMainWindow):
         self._build_status()
         self._build_menus()
 
+        self._search_seconds = 0  # how long the latest one took
         self.search_timer = QTimer(self, singleShot=True, interval=200)
         self.search_timer.timeout.connect(self._on_search)
         # While indexing, refresh search results now and then, so newly indexed matches appear.
@@ -1005,7 +1018,7 @@ class MainWindow(QMainWindow):
         self.update_open_labels()
 
         self._reload_sidebar()
-        self.refresh()
+        self.refresh_soon()
         self.copy_backups()
         self.start_indexing()  # anything left over from last time
         if self.library.folders():
@@ -1103,7 +1116,7 @@ class MainWindow(QMainWindow):
     def _build_body(self):
         self.sidebar = QListWidget()
         self.sidebar.setMinimumWidth(180)
-        self.sidebar.currentItemChanged.connect(lambda *_: self.refresh())
+        self.sidebar.currentItemChanged.connect(lambda *_: self.refresh_soon())
         self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
 
@@ -1115,6 +1128,8 @@ class MainWindow(QMainWindow):
         self.grid.setResizeMode(QListView.ResizeMode.Adjust)
         self.grid.setMovement(QListView.Movement.Static)
         self.grid.setUniformItemSizes(True)
+        self.grid.setLayoutMode(QListView.LayoutMode.Batched)  # show the first ones right away, then place the rest
+        self.grid.setBatchSize(LAYOUT_BATCH)
         self.grid.setWordWrap(True)
         self.grid.setSpacing(6)
         self.grid.setItemDelegate(GridDelegate(self.grid))
@@ -1141,6 +1156,7 @@ class MainWindow(QMainWindow):
         for view in (self.grid, self.list):
             view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             view.doubleClicked.connect(self._open_current)
+            self.models.refreshed.connect(view.viewport().update)
             view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             view.customContextMenuRequested.connect(lambda pos, v=view: self._item_menu(v, pos))
         self.grid.selectionModel().currentChanged.connect(self._on_select)
@@ -1308,7 +1324,7 @@ class MainWindow(QMainWindow):
 
     def tags_changed(self):
         """Show tags changed across the library."""
-        self.refresh()
+        self.refresh_soon()
         self.details.tags.set_completions(self.library.all_tags())
 
     def show_search(self, text):
@@ -1337,7 +1353,7 @@ class MainWindow(QMainWindow):
         QSettings().setValue("use_titles", on)
         self.models.layoutAboutToBeChanged.emit()
         self.models.layoutChanged.emit()  # the grid and list redraw with the other names
-        self.refresh()  # and the Name sort follows them
+        self.refresh_soon()  # and the Name sort follows them
         self.details.show_row(self.details.row)
 
     def _set_show_details(self, on):
@@ -1472,7 +1488,7 @@ class MainWindow(QMainWindow):
                 self._scan_queue.append(folder)
         if self.scan_thread and self.scan_thread.isRunning():
             return  # picked up when the current scan finishes
-        self.scan_thread = ScanThread(self._scan_queue, self)
+        self.scan_thread = ScanThread(self._scan_queue, self.library.db_path, self)
         self._scan_queue = []
         self.scan_thread.scanned.connect(self._on_scanned)
         self.scan_thread.unavailable.connect(self._on_unavailable)
@@ -1480,27 +1496,29 @@ class MainWindow(QMainWindow):
         self.scan_thread.start()
 
     def _on_scan_finished(self):
-        self.refresh()
+        if self.center.currentWidget() is self.empty:
+            self.refresh_soon()  # no longer gathering treasure
         self.scanFinished.emit()
         if self._scan_queue:
             self.rescan(list(self._scan_queue))
 
-    def _on_scanned(self, folder, files, docs, unreadable):
+    def _on_scanned(self, folder, changed):
         if folder not in self.library.folders():
             return  # removed while scanning
-        self.library.sync_folder(folder, files, docs, unreadable)
         if folder in self.unavailable:
             self.unavailable.discard(folder)
             self._reload_sidebar()
-        self.refresh()
-        self.start_indexing()
+            changed = True  # it was greyed out
+        if changed:
+            self.refresh_soon()
+            self.start_indexing()
 
     def _on_unavailable(self, folder):
         """The folder is missing, unreadable or empty: keep its models and tags, and show it as not connected."""
         if folder in self.library.folders() and folder not in self.unavailable:
             self.unavailable.add(folder)
             self._reload_sidebar()
-            self.refresh()
+            self.refresh_soon()
 
     def _poll_drives(self):
         drives = desktop.drives_signature()
@@ -1586,11 +1604,20 @@ class MainWindow(QMainWindow):
         # Files added while the indexer was finishing up are picked up by another pass.
         if not self._closing and self.library.index_pending():
             self.start_indexing()
-        self._on_index_progress()
+        self._on_index_progress(finished=True)
 
-    def _on_index_progress(self):
+    def _on_index_batch(self, names):
+        self._indexed_any = True
+        self._indexed_names |= names
+        if not self.index_refresh_timer.isActive():
+            # Now and then, and less often if it takes long.
+            self.index_refresh_timer.start(max(1500, round(self._search_seconds * 10_000)))
+
+    def _on_index_progress(self, finished=False):
         # Newly indexed files can match the search, and can have a name of their own to show.
-        self.refresh()
+        if self._indexed_names or (self._indexed_any and (finished or self.search.text().strip())):
+            self._indexed_any = self._indexed_names = False
+            self.refresh_soon()
         if self.details.row:
             row = self.library.get(self.details.row["path"])
             if row:
@@ -1601,18 +1628,70 @@ class MainWindow(QMainWindow):
         if self._shown() == NO_FOLDER and (self.search.text().strip() or self.type_filter.types):
             self._show_in_sidebar(ALL_MODELS)  # refreshes
         else:
-            self.refresh()
+            self.refresh_soon()
+
+    def _query(self):
+        """What to show, for Library.search."""
+        key = self._shown()
+        return {
+            "text": self.search.text(),
+            "ext": self.type_filter.exts(),
+            "folder": None if key in (ALL_MODELS, FAVORITES) else key,
+            "favorites": key == FAVORITES,
+            "sort": self.sort.currentText(),
+            "titles": self.models.use_titles,
+        }
+
+    def _count_models(self):
+        self._model_count = self.library.count()  # kept for the status bar: counting very many takes a moment
+        return self._model_count
 
     def refresh(self):
+        """Show the models of the folder, search and file types chosen, as they are in the library now."""
+        self._search = None  # no longer needed
+        self._count_models()
+        self._show_rows([] if self._shown() == NO_FOLDER else self.library.search(**self._query()))
+
+    def refresh_soon(self):
+        """The same, but in the background if there are very many models."""
+        if self._closing:
+            return
+        if self._shown() == NO_FOLDER or self._count_models() <= MANY_MODELS:
+            self.refresh()
+            return
+        query = self._query()
+        if query != self._query_shown:
+            self.showing.setVisible(True)
+            self.showing.show_loading()
+        self._found_stats, self._stats_changes = {}, 0
+        self._changes_before = self.library.conn.total_changes
+        self._search = SearchThread(self.library.db_path, query)
+        self._search.finished.connect(self._on_search_done)
+        if not self._search_running:
+            self._search_running = self._search
+            self._search.start()
+
+    def _on_search_done(self):
+        thread, self._search_running = self._search_running, None
+        if self._closing or not self._search:
+            return
+        if thread is not self._search:  # another has been asked for meanwhile
+            self._changes_before, self._stats_changes = self.library.conn.total_changes, 0
+            self._search_running = self._search
+            self._search.start()
+            return
+        self._search = None
+        self._search_seconds = thread.seconds
+        if self.library.conn.total_changes - self._changes_before != self._stats_changes:
+            self.refresh_soon()  # something was edited meanwhile, so these may be out of date
+        elif thread.rows is not None:
+            self._show_rows(thread.rows)
+            for path, stats in self._found_stats.items():
+                self.models.refresh_path(path, **stats)
+
+    def _show_rows(self, rows):
         key = self._shown()
-        rows = [] if key == NO_FOLDER else self.library.search(
-            text=self.search.text(),
-            ext=self.type_filter.exts(),
-            folder=None if key in (ALL_MODELS, FAVORITES) else key,
-            favorites=key == FAVORITES,
-            sort=self.sort.currentText(),
-            titles=self.models.use_titles,
-        )
+        self._query_shown = self._query()
         selected = self.details.row["path"] if self.details.row else None
         several = [r["path"] for r in self._selected_rows()]
         self.models.set_rows(rows)
@@ -1645,7 +1724,7 @@ class MainWindow(QMainWindow):
             self._update_model_actions()
 
     def _update_status(self):
-        text = f"{self.library.count():,} in the hoard"
+        text = f"{self._model_count:,} in the hoard"
         if self._shown() != NO_FOLDER:
             text = f"{len(self.models.rows):,} shown · {text}"
         if self.scan_thread and self.scan_thread.isRunning():
@@ -1747,6 +1826,7 @@ class MainWindow(QMainWindow):
         if on:
             if self._shown() == NO_FOLDER:
                 self._show_in_sidebar(ALL_MODELS)  # something to step through
+                self.refresh()
             if self.details.row is None and self.models.rows:
                 self._items_view().setCurrentIndex(self.models.index(0, 0))
             self._state_before_preview = (self.windowState(), self.main_split.saveState(), self.right_split.saveState())
@@ -1776,11 +1856,15 @@ class MainWindow(QMainWindow):
     def _on_sort_menu(self):
         # Choosing from the Sort menu replaces any column sort picked in the list view.
         self.list.header().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
-        self.refresh()
+        self.refresh_soon()
 
     def _on_thumbnail(self, path, stats):
         if stats:
+            before = self.library.conn.total_changes
             self.library.update(path, **stats)
+            if self._search:
+                self._stats_changes += self.library.conn.total_changes - before
+                self._found_stats[path] = stats
             self.models.refresh_path(path, **stats)
             if self.details.row and self.details.row["path"] == path:
                 self.details.show_row(self.details.row)
@@ -1885,7 +1969,7 @@ class MainWindow(QMainWindow):
     def remove_folders(self, folders):
         self.library.remove_folders(folders)
         self._reload_sidebar()
-        self.refresh()
+        self.refresh_soon()
 
     # ---- drag & drop folders ----
 
@@ -1909,8 +1993,11 @@ class MainWindow(QMainWindow):
         self.set_preview(False)
         QSettings().setValue("geometry", self.saveGeometry())
         QSettings().setValue("list_header", self.list.header().saveState())
-        if self.scan_thread:
-            self.scan_thread.wait(2000)
+        for thread in filter(None, (self._search_running, self.scan_thread)):
+            thread.requestInterruption()
+            if not thread.wait(3000):
+                thread.terminate()  # stuck on a dead network share; found in the next scan
+                thread.wait()
         self.thumbs.pool.waitForDone(3000)
         self.indexer.wait(5000)
         if self._availability_thread and not self._availability_thread.wait(2000):

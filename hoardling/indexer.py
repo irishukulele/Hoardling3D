@@ -308,7 +308,7 @@ def model_meta(path, ext):
 class IndexThread(QThread):
     """Reads pending models and documents and writes their text to the search index."""
 
-    batchSaved = Signal()
+    batchSaved = Signal(bool)  # whether any of the files had a name of its own inside
 
     def __init__(self, db_path, parent=None):
         super().__init__(parent)
@@ -337,7 +337,7 @@ class IndexThread(QThread):
                         results = list(pool.map(_extract, batch))
                         self._save(conn, batch, results)
                         self.done += len(batch)
-                        self.batchSaved.emit()
+                        self.batchSaved.emit(any(t[0] == "model" and r[1] for t, r in zip(batch, results)))
         finally:
             conn.close()
             self.done = self.total = 0

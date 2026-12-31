@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -281,8 +282,18 @@ def _same_state(a, b):
     return set(a["folders"]) == set(b["folders"]) and not any(_compare(a["marks"], b["marks"]))
 
 
+SYNC_CHUNK = 1000  # files saved at a time, so that a big scan doesn't keep the window from saving something in between
+_backup_lock = threading.Lock()  # the window and a scan can both make one
+
+
+class ScanStopped(Exception):
+    """The app is closing, or the folder was removed from the library."""
+
+
 class Library:
-    def __init__(self, db_path):
+    """prepare=False is for another thread, which needs a connection of its own to a library that is already open."""
+
+    def __init__(self, db_path, prepare=True):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.db_path = Path(db_path)
         self.backup_path = self.db_path.with_name(BACKUP_NAME)
@@ -290,6 +301,10 @@ class Library:
         self._edits = 0  # changes since the history was last added to
         self.history_saved = lambda: None  # called after a backup is added to the history
         self.conn = sqlite3.connect(str(db_path), timeout=30)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.create_function("has_tag", 2, _has_tag, deterministic=True)
+        if not prepare:
+            return
         try:
             self._open()
         except BaseException:
@@ -297,8 +312,6 @@ class Library:
             raise
 
     def _open(self):
-        self.conn.row_factory = sqlite3.Row
-        self.conn.create_function("has_tag", 2, _has_tag, deterministic=True)
         # WAL lets the background indexer write while the window reads.
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA)
@@ -378,6 +391,10 @@ class Library:
         return history_files(self.history_dir)
 
     def _write_backup(self, path, reason):
+        with _backup_lock:
+            return self._write_backup_file(path, reason)
+
+    def _write_backup_file(self, path, reason):
         tmp = path.with_suffix(".tmp")
         try:
             tmp.unlink(missing_ok=True)
@@ -469,40 +486,75 @@ class Library:
                 [(p,) for p in self.missing_paths() if removed(p) and not kept(p)],
             )
 
-    def sync_folder(self, folder, files, docs=(), unreadable=()):
+    def sync_folder(self, folder, files, docs=(), unreadable=(), stopped=lambda: False, pause=0):
         """Make the index for one folder match `files` and `docs` [(path, size, mtime)]. Keeps tags of unchanged
-        paths. Entries under `unreadable` directories (ones the scan could not read) are left alone."""
-        seen = {f[0] for f in files}
-        existing = {r["path"]: r for r in self.conn.execute("SELECT path, size, mtime FROM models WHERE folder = ?", (folder,))}
+        paths. Entries under `unreadable` directories (ones the scan could not read) are left alone.
+
+        It is saved in small steps, each complete in itself, with a `pause` (in seconds) between them for others to
+        save something. Raises ScanStopped if stopped() is true, or the folder is no longer in the library."""
+
+        def steps(items):
+            for start in range(0, len(items), SYNC_CHUNK):
+                if stopped():
+                    raise ScanStopped
+                with self.conn:
+                    self.conn.execute("BEGIN IMMEDIATE")
+                    if not self.conn.execute("SELECT 1 FROM folders WHERE path = ?", (folder,)).fetchone():
+                        raise ScanStopped
+                    yield items[start : start + SYNC_CHUNK]
+                time.sleep(pause)
+
         keep = _under_any(unreadable)
-        gone = [p for p in existing if p not in seen and not keep(p)]
+        new, changed, gone, existing = self._differences("models", folder, files, keep)
         if gone:
             self.backup()
         last_id = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM models").fetchone()[0]
-        with self.conn:
-            for path, size, mtime in files:
-                old = existing.get(path)
-                if old is None:
-                    p = Path(path)
-                    self.conn.execute(
-                        "INSERT OR IGNORE INTO models(path, folder, name, ext, size, mtime) VALUES (?, ?, ?, ?, ?, ?)",
-                        (path, folder, p.stem, p.suffix.lower().lstrip("."), size, mtime),
-                    )
-                elif old["size"] != size or old["mtime"] != mtime:
-                    self.conn.execute(
-                        "UPDATE models SET size = ?, mtime = ?, dx = NULL, dy = NULL, dz = NULL, tris = NULL WHERE path = ?",
-                        (size, mtime, path),
-                    )
+        for some in steps(gone):
             self.conn.executemany(  # remember the tags of files that are gone; they may only have moved
                 """INSERT OR REPLACE INTO pending_restore(path, tags, favorite, size, mtime, last_id)
                    SELECT path, tags, favorite, size, mtime, ? FROM models WHERE path = ? AND (tags != '' OR favorite = 1)""",
-                [(last_id, p) for p in gone],
+                [(last_id, p) for p in some],
             )
-            self.conn.executemany("DELETE FROM models WHERE path = ?", [(p,) for p in gone])
-            self._apply_pending_restore(folder)
-            self._sync_docs(folder, docs, keep)
-            self._link_docs(folder)
-        return len(seen - existing.keys()), len(gone)
+            self.conn.executemany("DELETE FROM models WHERE path = ?", [(p,) for p in some])
+        for some in steps(changed):
+            self.conn.executemany(
+                "UPDATE models SET size = ?, mtime = ?, dx = NULL, dy = NULL, dz = NULL, tris = NULL WHERE path = ?",
+                [(size, mtime, path) for path, size, mtime in some],
+            )
+        self._sync_docs(folder, docs, keep, existing.keys() - set(gone), steps)
+
+        by_dir = {}
+        for r in self.conn.execute("SELECT id, dir FROM docs WHERE folder = ?", (folder,)):
+            by_dir.setdefault(r["dir"], []).append(r["id"])
+        waiting = {r["path"] for r in self.conn.execute("SELECT path FROM pending_restore")}
+        for some in steps(new):
+            links = []
+            for path, size, mtime in some:
+                p = Path(path)
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO models(path, folder, name, ext, size, mtime) VALUES (?, ?, ?, ?, ?, ?)",
+                    (path, folder, p.stem, p.suffix.lower().lstrip("."), size, mtime),
+                )
+                if cur.rowcount:
+                    links += [(cur.lastrowid, doc) for d in _doc_dirs(path, folder, by_dir) for doc in by_dir[d]]
+            self.conn.executemany("INSERT OR IGNORE INTO model_docs(model_id, doc_id) VALUES (?, ?)", links)
+            if any(f[0] in waiting for f in some):
+                self._apply_pending_restore(folder)
+        if self.conn.execute("SELECT 1 FROM pending_restore WHERE path IN (SELECT path FROM models) LIMIT 1").fetchone():
+            with self.conn:
+                self._apply_pending_restore(folder)
+        return len(new), len(gone)
+
+    def _differences(self, table, folder, files, keep):
+        """What a scan found that isn't in the table yet, or is another version, and what is gone from it."""
+        existing = {
+            path: (size, mtime)
+            for path, size, mtime in self.conn.execute(f"SELECT path, size, mtime FROM {table} WHERE folder = ?", (folder,))
+        }
+        new = [f for f in files if f[0] not in existing]
+        changed = [f for f in files if f[0] in existing and existing[f[0]] != tuple(f[1:])]
+        seen = {f[0] for f in files}
+        return new, changed, [p for p in existing if p not in seen and not keep(p)], existing
 
     def _apply_pending_restore(self, folder):
         self.conn.execute(
@@ -514,41 +566,34 @@ class Library:
         )
         self.conn.execute("DELETE FROM pending_restore WHERE path IN (SELECT path FROM models)")
 
-    def _sync_docs(self, folder, docs, keep):
-        seen = {d[0] for d in docs}
-        existing = {r["path"]: r for r in self.conn.execute("SELECT path, size, mtime FROM docs WHERE folder = ?", (folder,))}
-        for path, size, mtime in docs:
-            old = existing.get(path)
-            if old is None:
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO docs(path, folder, dir, kind, size, mtime) VALUES (?, ?, ?, ?, ?, ?)",
-                    (path, folder, os.path.dirname(path), Path(path).suffix.lower().lstrip("."), size, mtime),
-                )
-            elif old["size"] != size or old["mtime"] != mtime:
-                self.conn.execute("UPDATE docs SET size = ?, mtime = ? WHERE path = ?", (size, mtime, path))
-        self.conn.executemany("DELETE FROM docs WHERE path = ?", [(p,) for p in existing if p not in seen and not keep(p)])
-
-    def _link_docs(self, folder):
-        """Each model is described by the documents in its directory and the directories above it,
-        up to the library folder. Documents directly in the library folder only describe the models
-        beside them, or every model would match them."""
+    def _sync_docs(self, folder, docs, keep, models, steps):
+        """The same for documents. `models` are the paths of the models already there, to link new documents to."""
+        new, changed, gone, _existing = self._differences("docs", folder, docs, keep)
+        for some in steps(gone):
+            self.conn.executemany("DELETE FROM docs WHERE path = ?", [(p,) for p in some])
+        for some in steps(changed):
+            self.conn.executemany(
+                "UPDATE docs SET size = ?, mtime = ? WHERE path = ?", [(size, mtime, path) for path, size, mtime in some]
+            )
         by_dir = {}
-        for r in self.conn.execute("SELECT id, dir FROM docs WHERE folder = ?", (folder,)):
-            by_dir.setdefault(r["dir"], []).append(r["id"])
-        self.conn.execute("DELETE FROM model_docs WHERE model_id IN (SELECT id FROM models WHERE folder = ?)", (folder,))
-        if not by_dir:
-            return
-        links = []
-        for r in self.conn.execute("SELECT id, path FROM models WHERE folder = ?", (folder,)):
-            model_dir = d = os.path.dirname(r["path"])
-            while True:
-                if d in by_dir and (d != folder or model_dir == folder):
-                    links += [(r["id"], doc_id) for doc_id in by_dir[d]]
-                parent = os.path.dirname(d)
-                if d == folder or parent == d or len(parent) < len(folder):
-                    break
-                d = parent
-        self.conn.executemany("INSERT OR IGNORE INTO model_docs(model_id, doc_id) VALUES (?, ?)", links)
+        for doc in new:
+            by_dir.setdefault(os.path.dirname(doc[0]), []).append(doc[0])
+        described = {}  # directory -> the models that its documents describe
+        for path in models if by_dir else ():
+            for d in _doc_dirs(path, folder, by_dir):
+                described.setdefault(d, []).append(path)
+        for some in steps(new):
+            for path, size, mtime in some:
+                d = os.path.dirname(path)
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO docs(path, folder, dir, kind, size, mtime) VALUES (?, ?, ?, ?, ?, ?)",
+                    (path, folder, d, Path(path).suffix.lower().lstrip("."), size, mtime),
+                )
+                if cur.rowcount:
+                    self.conn.executemany(
+                        "INSERT OR IGNORE INTO model_docs(model_id, doc_id) SELECT id, ? FROM models WHERE path = ?",
+                        [(cur.lastrowid, model) for model in described.get(d, ())],
+                    )
 
     def docs_for(self, path):
         """Documents describing a model, nearest first."""
@@ -800,7 +845,22 @@ def folder_available(folder):
         return False
 
 
-def scan_folder(folder):
+def _doc_dirs(path, folder, by_dir):
+    """The directories in by_dir whose documents describe the model at path: its own and those above it, up to the
+    library folder. Documents directly in the library folder only describe the models beside them, or every model would
+    match them."""
+    model_dir = d = os.path.dirname(path)
+    found = []
+    while True:
+        if d in by_dir and (d != folder or model_dir == folder):
+            found.append(d)
+        parent = os.path.dirname(d)
+        if d == folder or parent == d or len(parent) < len(folder):
+            return found
+        d = parent
+
+
+def scan_folder(folder, stopped=lambda: False):
     """Model files and documents under folder, as lists of (path, size, mtime), plus the directories that
     could not be read. Skips hidden files and folders. Raises FolderUnavailable if the folder itself is
     missing, unreadable or empty, or disappears during the scan."""
@@ -812,6 +872,8 @@ def scan_folder(folder):
         unreadable.append(error.filename)
 
     for root, dirs, files in os.walk(folder, onerror=on_error):
+        if stopped():
+            raise ScanStopped
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for name in files:
             if name.startswith("."):
@@ -833,23 +895,50 @@ def scan_folder(folder):
 
 
 class ScanThread(QThread):
-    """Walks folders off the main thread; the main thread writes results to the database."""
+    """Looks through folders and saves what it finds, off the main thread."""
 
-    scanned = Signal(str, list, list, list)  # folder, models, docs [(path, size, mtime)], unreadable dirs
+    scanned = Signal(str, bool)  # folder, whether anything in it was different
     unavailable = Signal(str)  # folder that is missing, unreadable or empty
 
-    def __init__(self, folders, parent=None):
+    def __init__(self, folders, db_path, parent=None):
         super().__init__(parent)
-        self.folders = list(folders)
+        self.folders, self.db_path = list(folders), db_path
 
     def run(self):
-        for folder in self.folders:
-            try:
-                result = scan_folder(folder)
-            except FolderUnavailable:
-                self.unavailable.emit(folder)
-            else:
-                self.scanned.emit(folder, *result)
+        library = Library(self.db_path, prepare=False)
+        try:
+            for folder in self.folders:
+                before = library.conn.total_changes
+                try:
+                    found = scan_folder(folder, self.isInterruptionRequested)
+                    library.sync_folder(folder, *found, stopped=self.isInterruptionRequested, pause=0.01)
+                except FolderUnavailable:
+                    self.unavailable.emit(folder)
+                except ScanStopped:
+                    continue
+                else:
+                    self.scanned.emit(folder, library.conn.total_changes != before)
+        finally:
+            library.conn.close()
+
+
+class SearchThread(QThread):
+    """Finds the models to show, off the main thread: with very many, that takes a second or more."""
+
+    def __init__(self, db_path, query, parent=None):
+        super().__init__(parent)
+        self.db_path, self.query = db_path, query
+        self.rows = None
+        self.seconds = 0
+
+    def run(self):
+        start = time.perf_counter()
+        library = Library(self.db_path, prepare=False)
+        try:
+            self.rows = library.search(**self.query)
+        finally:
+            library.conn.close()
+            self.seconds = time.perf_counter() - start
 
 
 class CopyBackupsThread(QThread):

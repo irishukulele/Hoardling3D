@@ -50,7 +50,7 @@ Thanks for trying Hoardling3D early! [Download it](#download), add a folder or t
 What to know first:
 
 - Your computer will warn you the first time you open it: see [Download](#download).
-- It has been tested with 50,000 made-up models, but not yet with a very large real library, or with backups copied to a real network drive.
+- It has been tested with 200,000 made-up models, but not yet with a very large real library, or with backups copied to a real network drive.
 - The dimensions of a G-code file appear only once you've opened it in the viewer.
 - Your model files are only ever read. Your tags and favorites are [backed up automatically](#backup).
 

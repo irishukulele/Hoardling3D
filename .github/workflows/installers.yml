@@ -75,7 +75,13 @@ jobs:
           $folder = "$env:LOCALAPPDATA\Programs\Hoardling3D"
           $app = Start-Process "$folder\Hoardling3D.exe" -PassThru
           Start-Sleep 20
-          if ($app.HasExited) { throw "It closed by itself, with code $($app.ExitCode)" }
+          if ($app.HasExited) {
+            Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 1 | Format-List Message
+            "The same from the source code, to see where it stops:"
+            $start = "import faulthandler; faulthandler.enable(); faulthandler.dump_traceback_later(20, exit=True); from hoardling.app import main; main()"
+            .venv\Scripts\python -c $start
+            throw "It closed by itself, with code $($app.ExitCode)"
+          }
           Stop-Process $app -Force
           Start-Sleep 2
           Start-Process "$folder\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
