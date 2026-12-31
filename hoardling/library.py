@@ -1,5 +1,6 @@
 """The model catalog: library folders, indexed files, tags and favorites, stored in SQLite."""
 
+import gc
 import os
 import re
 import shutil
@@ -255,7 +256,9 @@ def is_damaged(db_path, thorough=False):
         finally:
             library.conn.close()
     except sqlite3.DatabaseError as e:
-        return (getattr(e, "sqlite_errorcode", 0) & 0xFF) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+        damaged = (getattr(e, "sqlite_errorcode", 0) & 0xFF) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    gc.collect()  # the error can hold on to a query, and that keeps the file open
+    return damaged
 
 
 def set_aside(db_path):
@@ -287,6 +290,13 @@ class Library:
         self._edits = 0  # changes since the history was last added to
         self.history_saved = lambda: None  # called after a backup is added to the history
         self.conn = sqlite3.connect(str(db_path), timeout=30)
+        try:
+            self._open()
+        except BaseException:
+            self.conn.close()  # Windows can't move or delete a file that is still open
+            raise
+
+    def _open(self):
         self.conn.row_factory = sqlite3.Row
         self.conn.create_function("has_tag", 2, _has_tag, deterministic=True)
         # WAL lets the background indexer write while the window reads.

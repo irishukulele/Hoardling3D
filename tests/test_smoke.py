@@ -15,6 +15,7 @@ names and READMEs, tags, tagging several models, backups, the tag manager, G-cod
 """
 
 import base64
+import faulthandler
 import os
 import shutil
 import sqlite3
@@ -29,7 +30,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import trimesh  # noqa: E402
-from PySide6.QtCore import QBuffer, QEventLoop, QItemSelectionModel, QMimeData, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import QBuffer, QEventLoop, QItemSelectionModel, QMimeData, QPoint, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QWidget  # noqa: E402
@@ -165,7 +166,7 @@ def check_settings(w, drive, root):
     settings.apply_theme()
     assert applied == ["dark", "system"], applied
 
-    for box, action in [(dialog.titles, w.titles_action), (dialog.full_path, w.full_path_action)]:
+    for box, action in [(dialog.titles, w.titles_action), (dialog.full_path, w.full_path_action), (dialog.details, w.details_action)]:
         before = action.isChecked()
         box.click()
         assert action.isChecked() != before, "the View menu didn't follow the setting"
@@ -538,7 +539,7 @@ def check_tag_manager(w, drive, root):
 
     buttons = lambda: [b.isEnabled() for b in  # noqa: E731
                        (dialog.rename_button, dialog.merge_button, dialog.delete_button, dialog.show_button)]
-    assert buttons() == [False] * 4
+    assert buttons() == [False] * 4 and "two or more" in dialog.merge_button.toolTip()
     real = QInputDialog.getText, QInputDialog.getItem, QMessageBox.question, QFileDialog.getOpenFileName
     asked = []
     QMessageBox.question = lambda *args: asked.append(args[2]) or QMessageBox.StandardButton.Ok
@@ -550,7 +551,7 @@ def check_tag_manager(w, drive, root):
         assert lib.get(gear)["tags"] == "brass, steel" and rows() == ["brass", "button plug", "PETG", "steel"], rows()
         assert "steel" in w.details.tags.completions.stringList() and not asked
         pick("brass", "steel")
-        assert buttons() == [False, True, True, False], buttons()
+        assert buttons() == [False, True, True, False] and "Combine" in dialog.merge_button.toolTip(), buttons()
         QInputDialog.getItem = lambda *args: ("brass", True)
         dialog.merge_button.click()
         assert lib.get(gear)["tags"] == "brass"
@@ -598,7 +599,7 @@ def check_tag_manager(w, drive, root):
         dialog.reload()
         asked.clear()
 
-        w.type_filter.setCurrentIndex(1)
+        w.type_filter.set_types(["3MF"])
         pick("brass")
         dialog.show_button.click()
         wait(400)
@@ -634,8 +635,12 @@ def run(root):
         w._items_view().setCurrentIndex(w.models.index(i, 0))
         wait(100)
 
+    assert w.center.currentWidget() is w.empty and "hungry" in w.empty.text.text()
+    assert w.empty.dragon.pixmap().deviceIndependentSize().height() == w.empty.DRAGON
+
     w.add_folder(str(drive) + os.sep)  # as drag and drop hands it over: stored without the separator
     assert w.library.folders() == [str(drive)], w.library.folders()
+    assert w._shown() == str(drive), "a folder added from the opening page is shown"
     assert settle(
         lambda: len(w.models.rows) == 6
         and not w.scan_thread.isRunning()
@@ -783,6 +788,24 @@ def run(root):
         assert "".join(lines) == path and max(map(len, lines)) <= 60, lines
     assert app_module.wrap_path("/short.stl") == "/short.stl"
     w.full_path_action.trigger()
+    row = w.models.rows[plain]
+    w.details_action.trigger()
+    assert "10.0 × 10.0 × 30.0 mm" in tip() and app_module.human_size(row["size"]) in tip() and "Tags" not in tip(), tip()
+    w.details_action.trigger()
+    assert "\n" not in tip()
+    sliced = {"size": 2048, "ext": "bgcode", "tags": "gift, " * 20 + "end",
+              "meta": "Printer: MINI · Print time: 32m 6s · Filament: PETG · Filament used: 9.61 g"}
+    lines = app_module.hover_details(sliced).split("\n")
+    assert lines[:2] == ["2.0 KB", "Print time: 32m 6s · Filament: PETG"] and lines[2].startswith("Tags: gift"), lines
+    assert max(map(len, lines)) <= 60, lines
+    # Every button says what it does, or why it can't be used.
+    assert "Slicer" in w.details.open.toolTip() and w.search.toolTip() and w.sort.toolTip() and w.type_filter.toolTip()
+    w._items_view().selectAll()
+    assert "just one" in w.details.open.toolTip() and "just one" in w.details.reveal.toolTip()
+    w.details.show_row(None)
+    assert "Select a model" in w.details.open.toolTip()
+    w._items_view().setCurrentIndex(w.models.index(plain, 0))
+    w.refresh()
     w._show_shortcuts()
     w._show_about()
     print("hover: ok")
@@ -814,6 +837,73 @@ def run(root):
     select("wyvern_wings")
     assert "README.txt" in w.details.docs.text()
     print("search and documents: ok")
+
+    # "No folder selected" goes back to the opening page; searching from there shows all the matches.
+    assert [w.sidebar.item(i).text() for i in range(2)] == ["No folder selected", "All models"]
+    w.sidebar.setCurrentRow(0)
+    assert w.center.currentWidget() is w.empty and "guarding" in w.empty.text.text() and w.details.row is None
+    w._update_status()
+    assert w.status_label.text().startswith("6 in the hoard"), w.status_label.text()
+    w._reload_sidebar()
+    w.refresh()
+    assert w._shown() == app_module.NO_FOLDER and w.center.currentWidget() is w.empty
+    w.search.setText("gear")
+    wait(400)
+    assert w._shown() == app_module.ALL_MODELS and names() == ["ring_gear", "sun_gear"], names()
+    w.search.setText("")
+    wait(400)
+    assert len(w.models.rows) == 6 and w.center.currentWidget() is w._items_view()
+    w.sidebar.setCurrentRow(0)
+    w.type_filter.set_types(["STL"])  # so does choosing a file type, or the full-screen preview
+    assert w._shown() == app_module.ALL_MODELS and w.models.rows
+    w.type_filter.set_types([])
+    w.sidebar.setCurrentRow(0)
+    w.set_preview(True)
+    wait(100)
+    assert w._shown() == app_module.ALL_MODELS and w.details.row
+    w.set_preview(False)
+    wait(100)
+    select("wyvern_wings")
+    print("no folder selected: ok")
+
+    # File types: check boxes, in a menu that stays open while ticking, and a line that says what is shown.
+    types = w.type_filter
+    box = types.boxes
+    showing = lambda: w.showing.text.text()  # noqa: E731
+    assert types.all_box.isChecked() and types.currentText() == "All types" and types.exts() is None
+    assert "All models" in showing() and "All file types" in showing() and showing().endswith("6 models"), showing()
+    assert w.showing.isVisible() and not w.showing.all_types.isVisible()
+    types.menu.popup(w.mapToGlobal(w.rect().center()))
+    wait(100)
+    for name in ("3MF", "G-code"):
+        QTest.mouseClick(box[name], Qt.MouseButton.LeftButton, pos=QPoint(24, box[name].height() // 2))
+        assert types.menu.isVisible(), "the menu closed after one tick"
+    types.menu.close()
+    assert types.types == ["3MF", "G-code"] and types.exts() == ["3mf", "gcode", "bgcode"] and not types.all_box.isChecked()
+    assert types.currentText() == "3MF, G-code" and "3MF, G-code only" in showing() and showing().endswith("0 models"), showing()
+    assert w.center.currentWidget() is w.empty and w.showing.all_types.isVisible()
+    box["STL"].click()
+    assert types.currentText() == "3 types" and "STL, 3MF, G-code only" in showing() and len(w.models.rows) == 6
+    w.search.setText("wings")
+    wait(400)
+    assert "“wings”" in showing() and showing().endswith("1 model"), showing()
+    w.search.setText("")
+    wait(400)
+    w.showing.all_types.click()
+    assert types.types == [] and types.all_box.isChecked() and not any(a.isChecked() for a in box.values())
+    box["STL"].click()
+    box["STL"].click()  # unticking the last one is all types again, and so is ticking every one
+    assert types.types == [] and types.all_box.isChecked()
+    for each in box.values():
+        each.click()
+    assert types.types == [] and types.all_box.isChecked() and not box["STL"].isChecked()
+    types.all_box.click()
+    assert types.all_box.isChecked(), "All types can't be unticked by itself"
+    w.sidebar.setCurrentRow(0)
+    assert not w.showing.isVisible()
+    w.sidebar.setCurrentRow(1)
+    select("wyvern_wings")
+    print("file types: ok")
 
     # Tags: add, add several, ignore repeats, remove, click to search, suggestions.
     tags = w.details.tags
@@ -852,6 +942,16 @@ def run(root):
     print("drives: ok")
 
     w.close()
+    w = app_module.MainWindow()  # opens to the dragon, even with models in the library, and stays there after the scan
+    w.show()
+    assert settle(lambda: w.scan_thread.isFinished() and not w.indexer.isRunning())
+    wait(300)
+    assert w._shown() == app_module.NO_FOLDER and w.center.currentWidget() is w.empty and not w.models.rows
+    assert w.library.count() == 6
+    w.sidebar.setCurrentRow(1)
+    assert len(w.models.rows) == 6 and w.center.currentWidget() is w._items_view()
+    w.close()
+    print("opening page: ok")
 
 
 def isolate(settings_dir):
@@ -874,6 +974,13 @@ def main():
     app_module.ModelViewer = FakeViewer
     app_module.AVAILABILITY_CHECK_MS = 600_000  # only the drive watcher may notice, so it gets tested
     QMessageBox.exec = lambda self: 0  # the Help dialogs would otherwise wait for a click
+
+    def unexpected(*args):
+        raise AssertionError(f"unexpected message: {args[1:3]}")
+
+    for kind in ("information", "warning", "critical", "question"):
+        setattr(QMessageBox, kind, unexpected)  # would wait for a click, too
+    faulthandler.dump_traceback_later(300, exit=True)  # if it hangs all the same, show where
     with tempfile.TemporaryDirectory(prefix="hoardling-smoke-", ignore_cleanup_errors=True) as tmp:
         root = Path(tmp).resolve()
         isolate(root / "settings")
@@ -885,8 +992,10 @@ def main():
             run(root)
         finally:
             remove_test_data()
+    faulthandler.cancel_dump_traceback_later()
     print("ALL OK")
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(line_buffering=True)  # so that a log shows how far it got
     main()

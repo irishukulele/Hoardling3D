@@ -3,7 +3,7 @@
 Changes take effect, and are saved, as they are made; there is no OK or Apply. Values live in QSettings:
 
 * theme: "system", "light" or "dark"
-* use_titles, show_full_path: shared with the View menu, whose actions do the work
+* use_titles, show_full_path, show_details: shared with the View menu, whose actions do the work
 * slicer_models, slicer_gcode: path of the app that opens each kind of file; empty for the system's default
 * thumbnail_dir: folder chosen for thumbnails; empty for the usual cache folder
 * backup_dir: second location for backups; empty for none
@@ -171,7 +171,11 @@ class SettingsDialog(QDialog):
         self.titles.setToolTip("Show a model's own name when its file has one. Off: always show file names.")
         form.addRow("Names", self.titles)
         self.full_path = self._mirror(self.window_.full_path_action, "Full path on hover")
+        self.full_path.setToolTip("Add the file's whole path to the text shown when you point at a model")
         form.addRow("", self.full_path)
+        self.details = self._mirror(self.window_.details_action, "Model details on hover")
+        self.details.setToolTip("Add its size, dimensions and tags, and for G-code the print time and filament")
+        form.addRow("", self.details)
         return page
 
     @staticmethod
@@ -242,6 +246,12 @@ class SettingsDialog(QDialog):
     def _update_folder_buttons(self):
         for button in (self.rescan_button, self.remove_button):
             button.setEnabled(bool(self.folders.selectedItems()))
+        chosen = bool(self.folders.selectedItems())
+        self.rescan_button.setToolTip("Look for new, moved and deleted files in the selected folders" if chosen else "Select a folder first")
+        self.remove_button.setToolTip(
+            "Take the selected folders out of the library.\nThe files stay where they are, but their tags are removed."
+            if chosen else "Select a folder first"
+        )
 
     def _add_folder(self):
         self.window_.choose_folder()

@@ -10,17 +10,17 @@ A desktop app to organize, browse, find and view your 3D printing files.
 
 ## Features
 
-- **Library folders**: add folders with the toolbar button or by dragging them onto the window. Subfolders are scanned too.
+- **Library folders**: add folders with the toolbar button or by dragging them onto the window. Subfolders are scanned too. Hoardling3D opens to its dragon until you choose a folder in the sidebar or search; **No folder selected**, at the top of the sidebar, takes you back there.
 - **Thumbnail grid** of every model, rendered in the background and cached, in small, medium or large (⌘2, ⌘3, ⌘4), each labeled with its file type.
 - **List view** (⌘1), like Finder's: name, dimensions, size, kind, date modified and tags. Click a column header to sort.
 - **Full-screen preview**: click the dragon button or press Space. Use ← → to step through your models and Esc to leave.
-- **Search everything** about a model: its name, tags and folder, the title, designer, description and part names stored inside the file (3MF, STL, OBJ, STEP, PLY, glTF), notes and PDFs bundled inside 3MF projects, and the READMEs, text, HTML and PDF files in its folder or the folders above it. Type `tag:PETG` or `tag:"two words"` for models with exactly that tag. Filter by file type and sort by name, newest or largest.
+- **Search everything** about a model: its name, tags and folder, the title, designer, description and part names stored inside the file (3MF, STL, OBJ, STEP, PLY, glTF), notes and PDFs bundled inside 3MF projects, and the READMEs, text, HTML and PDF files in its folder or the folders above it. Type `tag:PETG` or `tag:"two words"` for models with exactly that tag. Tick one or more file types to show only those, and sort by name, newest or largest. The line above the models says which are being shown.
 - **Names from inside the files**: many STL exporters write the model's own name into the file (e.g. `14_Hose_Barb_Coupler` in `car_clip_v4_14_hose_barb_coupler.stl`), and 3MF projects carry a title. When a file has one, it's the name shown and sorted by, unless several files share it, as the parts of a set often do; those show their file names. The file name stays in the details panel and the tooltip. Exporter stamps like "Exported from Blender" are ignored. Turn it off with **View → Use Internal Names**.
 - **Interactive 3D viewer**: rotate, zoom and pan, with Iso, Front, Top and Side views.
 - **Details**: dimensions (mm), triangle count and file size.
 - **Tags and favorites** for your own organization. A model's tags show as chips in the details panel: type a tag and press Enter or **Add Tag** (commas add several at once), click × to remove one, or click a tag to search for it. Select several models (⌘-click, ⇧-click or ⌘A) to tag or favorite them all at once. Tags you've used before are suggested as you type.
 - **Tag manager** (Edit → Manage Tags…, ⇧⌘T): rename, merge or delete a tag across the whole library, or show the models that have it. If a tagged file is moved or renamed, its tags are kept under **Missing Files**, usually with the place it is now, so you can put them back on it. If it isn't found, **Relink…** lets you choose the file, and offers to add its folder if that isn't in the library.
-- **Menu bar** (File, Edit, View, Help) inside the window, with keyboard shortcuts for everything (Help → Keyboard Shortcuts, or F1). **View → Full Path on Hover** adds each file's full path to its tooltip.
+- **Menu bar** (File, Edit, View, Help) inside the window, with keyboard shortcuts for everything (Help → Keyboard Shortcuts, or F1). **View → Full Path on Hover** adds each file's full path to its tooltip, and **View → Model Details on Hover** its size, dimensions and tags, and the print time and filament of G-code.
 - **Support menu**: **Report a Bug or Request a Feature…** opens a short form (with room for a pasted or dragged-in screenshot) and then GitHub's New issue page with your report filled in; the screenshot is put on the clipboard so you can paste it into the page. Also a link to this project's source code, and **☕ Buy Me a Coffee** (also on the toolbar) if Hoardling3D saves you some time.
 - **Settings** (Edit → Settings…, ⌘,): light or dark appearance, your library folders with their model counts, which app opens models and which opens G-code, and the thumbnails' size on disk and location, and a second location for backups.
 - **Open in your slicer** (or the default app) and **Show in Finder** (Explorer on Windows).
@@ -157,6 +157,7 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `hoardling/tags.py` | The tag manager window |
 | `hoardling/feedback.py` | The Support menu: bug and feature report window, source code and coffee links |
 | `hoardling/resources/` | App icon (`icon.png`; `icon.ico` for Windows), made by `tools/make_icons.py` |
+| `hoardling/resources/dragon.png` | The dragon shown when there are no models: cut out of the logo, with a longer tail |
 | `setup.sh`, `run.sh` | Mac and Linux: set up, start |
 | `setup.bat`, `run.bat` | Windows: set up, start |
 | `tools/mac/make_app.py` | Builds Hoardling3D.app |

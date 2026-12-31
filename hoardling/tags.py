@@ -151,6 +151,13 @@ class TagManagerDialog(QDialog):
         self.merge_button.setEnabled(n > 1)
         self.delete_button.setEnabled(n > 0)
         self.show_button.setEnabled(n == 1)
+        one = "" if n == 1 else "Select one tag first"
+        self.rename_button.setToolTip(one or "Change this tag's name on every model")
+        self.merge_button.setToolTip("Combine the selected tags into one" if n > 1 else "Select two or more tags to merge")
+        self.delete_button.setToolTip(
+            "Remove the selected tags from every model. The files aren't touched." if n else "Select a tag first"
+        )
+        self.show_button.setToolTip(one or "Close this window and show the models with exactly this tag")
 
     def rename(self):
         if len(self._selected()) != 1:
@@ -241,6 +248,14 @@ class TagManagerDialog(QDialog):
         self.relink_all_button.setEnabled(bool(self._found))
         self.relink_button.setEnabled(n == 1)
         self.forget_button.setEnabled(n > 0)
+        self.relink_all_button.setToolTip(
+            "Put the tags back on all the files shown under “Probably now at”" if self._found
+            else "None of these files has been found somewhere else"
+        )
+        self.relink_button.setToolTip("Choose where this file is now" if n == 1 else "Select one file first")
+        self.forget_button.setToolTip(
+            "Discard the tags and favorites saved for the selected files" if n else "Select a file first"
+        )
 
     def relink_all(self):
         n = len(self._found)
