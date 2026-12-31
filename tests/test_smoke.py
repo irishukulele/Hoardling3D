@@ -226,8 +226,10 @@ def run(root):
         if mode != "list":  # room for at least two lines of the name under the thumbnail
             room = w.grid.visualRect(w.models.index(0, 0)).height() - app_module.GRID_SIZES[mode]
             assert room >= 2 * w.grid.fontMetrics().lineSpacing(), (mode, room)
-            view = w.grid.viewport().grab().toImage()  # the file type box is drawn on the thumbnail
-            cell, scale = w.grid.visualRect(w.models.index(0, 0)), view.devicePixelRatio()
+            # The file type box is drawn on the thumbnail. Look at the selected model: the first may be scrolled away.
+            w.grid.scrollTo(w.grid.currentIndex())
+            view = w.grid.viewport().grab().toImage()
+            cell, scale = w.grid.visualRect(w.grid.currentIndex()), view.devicePixelRatio()
             size = app_module.GRID_SIZES[mode]
             fill = sum(view.pixelColor(int(x * scale), int(y * scale)) == app_module.BADGE_FILL
                        for x in range(cell.center().x(), cell.right()) for y in range(cell.top() + size // 2, cell.top() + size + 4))
