@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-time setup on a Mac (or Linux): create .venv and install the packages Hoardling3D needs.
-# Needs Python 3.10 or newer. On a Mac, use the python.org installer: tools/mac/make_app.py needs it.
+# Needs Python 3.11 to 3.14. On a Mac, use the python.org installer: tools/mac/make_app.py needs it.
 cd "$(dirname "$0")" || exit 1
 PYTHON="${PYTHON:-python3}"
 "$PYTHON" -m venv .venv || exit 1

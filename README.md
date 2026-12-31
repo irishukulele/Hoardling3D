@@ -29,7 +29,7 @@ Supported formats: STL, 3MF, OBJ, STEP/STP, PLY, OFF, GLB/GLTF, G-code (`.gcode`
 
 ## Getting started
 
-You need 64-bit **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/).
+You need 64-bit **Python 3.11, 3.12, 3.13 or 3.14** from [python.org](https://www.python.org/downloads/).
 
 ### Mac
 

@@ -1,11 +1,15 @@
 @echo off
 rem One-time setup on Windows: create .venv, install the packages Hoardling3D needs,
 rem and add a Start menu shortcut with the Hoardling icon.
-rem Needs 64-bit Python 3.10 or newer from python.org (it installs the "py" launcher).
+rem Needs 64-bit Python 3.11 to 3.14 from python.org (it installs the "py" launcher).
 rem To pick a Python version, set PY_PYTHON first, e.g.  set PY_PYTHON=3.12
 cd /d "%~dp0"
 where py >nul 2>nul || (echo Python was not found. Install it from https://www.python.org/downloads/ and run this again. & goto :fail)
-py -3 -m venv .venv || goto :fail
+rem Not just "py -3": that takes the newest Python, which the STEP package may not support yet.
+set "PYVER=%PY_PYTHON%"
+for %%v in (3.14 3.13 3.12 3.11) do if not defined PYVER py -%%v -c "" >nul 2>nul && set "PYVER=%%v"
+if not defined PYVER (echo Hoardling3D needs 64-bit Python 3.11 to 3.14. Install one from https://www.python.org/downloads/ and run this again. & goto :fail)
+py -%PYVER% -m venv .venv || goto :fail
 .venv\Scripts\python -m pip install --upgrade pip || goto :fail
 .venv\Scripts\python -m pip install -r requirements.txt || goto :fail
 echo.
