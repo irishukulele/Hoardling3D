@@ -2,6 +2,7 @@
 
 import html
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -63,6 +64,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStackedWidget,
+    QStyledItemDelegate,
     QToolBar,
     QToolButton,
     QTreeView,
@@ -92,6 +94,8 @@ ALL_MODELS, FAVORITES = "__all__", "__favorites__"
 ICON_DIR = Path(__file__).parent / "resources"
 # Thumbnail edge length (points) for each grid size. Thumbnails are rendered at THUMB_SIZE pixels and scaled down.
 GRID_SIZES = {"small": 96, "medium": 160, "large": 256}
+# Lines of the name shown under each thumbnail: narrower cells need more, so long G-code names fit.
+NAME_LINES = {"small": 5, "medium": 3, "large": 2}
 VIEW_MODES = ["list", "small", "medium", "large"]
 LIST_ICON_SIZE = 28
 COLUMNS = ["Name", "Dimensions", "Size", "Kind", "Date Modified", "Tags"]
@@ -155,6 +159,61 @@ def _draw_square(side):
 def display_name(row, titles=True):
     """A model's own name from inside its file when it has one (and titles are on), else its file name."""
     return (titles and row.get("title")) or row["name"]
+
+
+def breakable(name):
+    """The name with invisible break points after _ - and +, so long file names without spaces can wrap."""
+    return re.sub(r"([_\-+]+)(?=\w)", "\\1\u200b", name)
+
+
+class NameLabel(QLabel):
+    """A label for file names and paths: long ones wrap, and copying leaves out the invisible break points."""
+
+    def __init__(self):
+        super().__init__(wordWrap=True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self._text = ""
+
+    def setText(self, text):
+        self._text = text
+        super().setText(breakable(text))
+
+    def text(self):
+        return self._text
+
+    def select_all(self):
+        self.setSelection(0, len(super().text()))
+
+    def copy(self):
+        QApplication.clipboard().setText(self.selectedText().replace("\u200b", ""))
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Copy) and self.hasSelectedText():
+            self.copy()
+        else:
+            super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        if not self.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse:
+            return super().contextMenuEvent(event)
+        menu = QMenu(self)
+        menu.addAction("Copy", self.copy).setEnabled(self.hasSelectedText())
+        menu.addAction("Select All", self.select_all)
+        menu.exec(event.globalPos())
+
+
+class GridDelegate(QStyledItemDelegate):
+    """Draws grid items with names that wrap at underscores and dashes, all in cells of the same size."""
+
+    cell = QSize()
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.text = breakable(option.text)
+        option.displayAlignment = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+
+    def sizeHint(self, option, index):
+        return self.cell
 
 
 def format_dims(row):
@@ -540,12 +599,12 @@ class DetailsPanel(QWidget):
         self.use_titles = True  # head the panel with the name from inside the file
         self.docs_for = docs_for  # path -> document paths that describe the model
         self.unavailable = unavailable  # library folders that are not connected
-        self.name = QLabel(wordWrap=True)
+        self.name = NameLabel()
         self.name.setStyleSheet("font-size: 16px; font-weight: 600;")
         self.kind, self.size, self.dims, self.tris = QLabel(), QLabel(), QLabel(), QLabel()
-        self.file = QLabel(wordWrap=True)
+        self.file = NameLabel()
         self.file.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.folder = QLabel(wordWrap=True)
+        self.folder = NameLabel()
         self.folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.docs = QLabel(wordWrap=True)
         self.docs.setTextFormat(Qt.TextFormat.RichText)
@@ -798,6 +857,7 @@ class MainWindow(QMainWindow):
         self.grid.setUniformItemSizes(True)
         self.grid.setWordWrap(True)
         self.grid.setSpacing(6)
+        self.grid.setItemDelegate(GridDelegate(self.grid))
 
         # File-browser-style list. It shares the grid's selection, so switching views keeps the selected model.
         self.list = QTreeView()
@@ -1274,7 +1334,10 @@ class MainWindow(QMainWindow):
         if mode != "list":
             size = GRID_SIZES[mode]
             self.grid.setIconSize(QSize(size, size))
-            self.grid.setGridSize(QSize(size + 30, size + 44))
+            text_height = NAME_LINES[mode] * self.grid.fontMetrics().lineSpacing()
+            cell = QSize(size + 24, size + text_height + 4)
+            self.grid.itemDelegate().cell = cell
+            self.grid.setGridSize(cell + QSize(6, 8))
         if self.center.currentWidget() is not self.empty:
             self.center.setCurrentWidget(self._items_view())
         current = self.grid.selectionModel().currentIndex()

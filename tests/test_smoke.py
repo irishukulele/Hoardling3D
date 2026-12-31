@@ -191,6 +191,17 @@ def run(root):
         wait(100)
         assert w.details.row["name"] == "sun_gear", f"selection lost switching to {mode}"
         assert w.center.currentWidget() is (w.list if mode == "list" else w.grid)
+        if mode != "list":  # room for at least two lines of the name under the thumbnail
+            room = w.grid.visualRect(w.models.index(0, 0)).height() - app_module.GRID_SIZES[mode]
+            assert room >= 2 * w.grid.fontMetrics().lineSpacing(), (mode, room)
+    label = app_module.NameLabel()  # long names wrap, and copy without the invisible break points
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setText("a_long_name_" * 20)
+    assert label.minimumSizeHint().width() < 200, label.minimumSizeHint().width()
+    label.select_all()
+    label.copy()
+    assert QApplication.clipboard().text() == label.text() == "a_long_name_" * 20
+    assert app_module.breakable("part_0.4n_PLA") == "part_\u200b0.4n_\u200bPLA"
     w.list.sortByColumn(app_module.SIZE, Qt.SortOrder.DescendingOrder)
     sizes = [r["size"] for r in w.models.rows]
     assert sizes == sorted(sizes, reverse=True) and w.details.row["name"] == "sun_gear"
