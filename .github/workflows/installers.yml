@@ -1,0 +1,157 @@
+# Makes the downloads (Mac .dmg, Windows setup .exe, Linux .AppImage) with tools/installer/build.py, which also tests
+# them. For a release, they are added to it: see release.yml. In a pull request that changes how they are made, and
+# when run by hand from the Actions tab, they are only kept with the run, under Artifacts.
+name: Installers
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release to make them for, e.g. v0.5.0
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - tools/installer/**
+      - requirements*.txt
+      - .github/workflows/installers.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Installer (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false # one platform failing shouldn't keep the others from being made
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: Mac Apple silicon, os: macos-15 }
+          - { name: Linux, os: ubuntu-22.04 } # an old one, so that it runs on older systems too
+    env:
+      PYTHON_VERSION: "3.11"
+    steps:
+      # Actions are pinned to exact commits, so a changed tag upstream can't change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      # ---- Windows ----
+      - name: Set up (setup.bat)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          PY_PYTHON: ${{ env.PYTHON_VERSION }}
+        run: setup.bat
+
+      - name: Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+
+      - name: Make and test the installer
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          .venv\Scripts\python -m pip install -r tools\installer\requirements.txt || exit /b 1
+          .venv\Scripts\python tools\installer\build.py
+
+      - name: Install it, start it and uninstall it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\*-Setup.exe).FullName
+          Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $folder = "$env:LOCALAPPDATA\Programs\Hoardling3D"
+          $app = Start-Process "$folder\Hoardling3D.exe" -PassThru
+          Start-Sleep 20
+          if ($app.HasExited) {
+            Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 1 | Format-List Message
+            "The same from the source code, to see where it stops:"
+            $start = "import faulthandler; faulthandler.enable(); faulthandler.dump_traceback_later(20, exit=True); from hoardling.app import main; main()"
+            .venv\Scripts\python -c $start
+            throw "It closed by itself, with code $($app.ExitCode)"
+          }
+          Stop-Process $app -Force
+          Start-Sleep 2
+          Start-Process "$folder\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          if (Test-Path "$folder\Hoardling3D.exe") { throw "It wasn't uninstalled" }
+
+      # ---- macOS and Linux ----
+      - name: Libraries Qt and VTK need (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools xvfb libegl1 libgl1 libglu1-mesa libxkbcommon0 libxkbcommon-x11-0 \
+            libfontconfig1 libdbus-1-3 libx11-6 libxext6 libxrender1 libxcursor1 libxi6 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
+
+      - name: Set up (setup.sh)
+        if: runner.os != 'Windows'
+        env:
+          PYTHON: python
+        run: ./setup.sh
+
+      - name: Make and test the installer
+        if: runner.os != 'Windows'
+        run: |
+          .venv/bin/python -m pip install -r tools/installer/requirements.txt
+          .venv/bin/python tools/installer/build.py
+
+      - name: Start it (Linux)
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          code=0
+          timeout 30 xvfb-run -a dist/*.AppImage || code=$?
+          test $code = 124 || { echo "It closed by itself, with code $code"; exit 1; } # 124: still running after 30 seconds
+
+      - name: Start it from the disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/hoardling dist/*.dmg
+          /tmp/hoardling/Hoardling3D.app/Contents/MacOS/Hoardling3D & app=$!
+          sleep 20
+          kill -0 $app || { echo "It closed by itself"; exit 1; }
+          kill $app
+          sleep 2
+          hdiutil detach /tmp/hoardling
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0 # already compressed
+
+  publish:
+    name: Add them to the release
+    if: ${{ !cancelled() && inputs.tag != '' }} # those that were made, even if one wasn't
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          cd files
+          sha256sum -- * > SHA256SUMS.txt
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber -- *

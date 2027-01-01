@@ -36,7 +36,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QWidget  # noqa: E402
 
 import hoardling.app as app_module  # noqa: E402
-from hoardling import backups, desktop, gcode, library as library_module, settings, tags as tag_manager  # noqa: E402
+from hoardling import backups, desktop, gcode, library as library_module, settings, tags as tag_manager, thumbnails as thumbnails_module  # noqa: E402
 from hoardling.library import Library, tag_query  # noqa: E402
 from hoardling.loader import load_mesh, mesh_stats  # noqa: E402
 from hoardling.app import Qt  # noqa: E402
@@ -426,6 +426,11 @@ def check_backups(root):
     # A damaged library: quitting leaves it alone, recovering starts a new one from a backup and keeps the old file.
     want = lib._state()["marks"]
     lib.save_history("App opened")
+    newest = lib._history_files()[-1]  # named by the second: also first when the last change was in that same second
+    second = time.mktime(time.strptime(newest.name, library_module.HISTORY_NAME))
+    os.utime(lib.backup_path, (second + 0.3, second + 0.3))
+    os.utime(newest, (second + 0.6, second + 0.6))
+    assert lib.backups()[0]["path"] == newest, [(b["path"].name, b["when"]) for b in lib.backups()]
     db = lib.db_path
     lib.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     lib.conn.close()
@@ -560,7 +565,7 @@ def check_tag_manager(w, drive, root):
         moved.parent.mkdir()
         shutil.move(gear, moved)  # keeps its size and date
         w.rescan()
-        assert settle(lambda: lib.missing_paths() == [gear]), lib.missing_paths()
+        assert settle(lambda: lib.missing_paths() == [gear] and not w.scan_thread.isRunning()), lib.missing_paths()
         w._update_status()
         assert "1 tagged file missing" in w.status_label.text(), w.status_label.text()
         dialog.reload()
@@ -574,7 +579,9 @@ def check_tag_manager(w, drive, root):
         away = outside / "sun_gear.stl"
         shutil.move(moved, away)
         w.rescan()
-        assert settle(lambda: lib.missing_paths() == [str(moved)] and dialog.missing.topLevelItemCount() == 1)
+        assert settle(
+            lambda: lib.missing_paths() == [str(moved)] and dialog.missing.topLevelItemCount() == 1 and not w.scan_thread.isRunning()
+        )
         assert dialog.missing.topLevelItem(0).text(2) == "Not found"
         QFileDialog.getOpenFileName = lambda *args: (str(away), "")
         QMessageBox.question = lambda *args: asked.append(args[2]) or QMessageBox.StandardButton.Cancel
@@ -714,9 +721,26 @@ def run(root):
     label.copy()
     assert QApplication.clipboard().text() == label.text() == "a_long_name_" * 20
     assert app_module.breakable("part_0.4n_PLA") == "part_\u200b0.4n_\u200bPLA"
+    # The highlight of a selected model covers the lines its name takes, not the empty ones below.
+    mode = w.view_mode
+    w.set_view_mode("medium")
+    wait(100)
+    w.grid.scrollTo(w.grid.currentIndex())
+    wait(100)
+    cell, line = w.grid.visualRect(w.grid.currentIndex()), w.grid.fontMetrics().lineSpacing()
+    picture = w.grid.viewport().grab().toImage()
+    scale = picture.devicePixelRatio()
+    at = lambda y: picture.pixelColor(round((cell.left() + 6) * scale), round(y * scale))  # noqa: E731
+    below = cell.top() + app_module.GRID_SIZES["medium"]
+    first, last = at(below + line * 0.7), at(below + line * 2.6)
+    assert len(w.details.row["name"]) < 12 and first != last == w.grid.palette().base().color(), (first.name(), last.name())
+    w.set_view_mode(mode)
     w.list.sortByColumn(app_module.SIZE, Qt.SortOrder.DescendingOrder)
     sizes = [r["size"] for r in w.models.rows]
     assert sizes == sorted(sizes, reverse=True) and w.details.row["name"] == "sun_gear"
+    w.sort.setCurrentText("File type")
+    order = [(r["ext"], app_module.display_name(r).lower()) for r in w.models.rows]
+    assert order == sorted(order) and w.sort.window() is w and w.showing.isAncestorOf(w.sort), order
     w.sort.setCurrentText("Largest")
     w.sort.setCurrentText("Name")
     assert w.list.header().sortIndicatorSection() == -1
@@ -935,13 +959,57 @@ def run(root):
     assert settle(lambda: str(drive) in w.unavailable), "unplugged drive not noticed"
     assert len(w.models.rows) == 6, "models from an unplugged drive were removed"
     assert w.models.data(w.models.index(0, 0), Qt.ItemDataRole.ForegroundRole) == app_module.UNAVAILABLE_GREY
+    # Files that can't be reached aren't marked as read, and neither they nor their previews are given up on.
+    texts = lambda: w.library.conn.execute("SELECT COUNT(*) FROM doc_fts WHERE text != ''").fetchone()[0]  # noqa: E731
+    had, unread = texts(), lambda: w.library.index_pending()
+    with w.library.conn:
+        w.library.conn.execute("UPDATE models SET indexed = NULL")
+        w.library.conn.execute("UPDATE docs SET indexed = NULL")
+        w.library.conn.execute("UPDATE doc_fts SET text = ''")
+    everything = unread()
+    w.start_indexing()
+    wait(600)
+    assert settle(lambda: not w.indexer.isRunning()) and unread() == everything == len(w.indexer.skipped), (unread(), everything)
+    lost = w.models.rows[0]
+    w.thumbs.invalidate(lost)
+    assert w.thumbs.pixmap(lost) is None and settle(lambda: w.thumbs.failed(lost))
     shutil.move(str(parked), str(drive))
     assert settle(lambda: str(drive) not in w.unavailable), "drive coming back not noticed"
     assert settle(lambda: not w.scan_thread.isRunning())
+    assert settle(lambda: not w.indexer.isRunning() and not unread()) and texts() == had > 0, (unread(), texts(), had)
+    assert settle(lambda: w.thumbs.pixmap(lost) is not None), "no preview after the drive came back"
+    # Libraries where that went wrong before are put right once.
+    with w.library.conn:
+        w.library.conn.execute("UPDATE doc_fts SET text = ''")
+        w.library.conn.execute("PRAGMA user_version = 0")
+    library_module.Library(w.library.db_path).conn.close()
+    assert unread() >= had
+    w.start_indexing()
+    assert settle(lambda: not w.indexer.isRunning() and not unread()) and texts() == had
     assert w.library.get(str(drive / "Wyvern - 1/files/wyvern_wings.stl"))["tags"] == "button plug, PETG"
     print("drives: ok")
 
+    # Staying awake while there is work. On Linux it takes a desktop, which test computers don't have.
+    awake = desktop.KeepAwake()
+    awake.set(True)
+    wait(200)
+    assert awake.working() or desktop.IS_LINUX
+    helper = awake._helper
+    awake.set(False)
+    assert not awake.working() and (helper is None or helper.poll() is not None)
+    assert settle(lambda: not w.keep_awake.on), "the computer is kept awake with nothing to do"
+
+    check_import(w, root)
+
+    # Closing drops the previews that are waiting to be made, rather than making them all first.
+    made, real_load = [], thumbnails_module.load_mesh
+    thumbnails_module.load_mesh = lambda path: (time.sleep(0.3), made.append(path), real_load(path))[2]
+    for row in w.models.rows:
+        w.thumbs.invalidate(row)
+        w.thumbs.pixmap(row)
     w.close()
+    thumbnails_module.load_mesh = real_load
+    assert w.thumbs.pool.activeThreadCount() == 0 and len(made) <= 4 < len(w.models.rows), made
     w = app_module.MainWindow()  # opens to the dragon, even with models in the library, and stays there after the scan
     w.show()
     assert settle(lambda: w.scan_thread.isFinished() and not w.indexer.isRunning())
@@ -950,8 +1018,85 @@ def run(root):
     assert w.library.count() == 6
     w.sidebar.setCurrentRow(1)
     assert len(w.models.rows) == 6 and w.center.currentWidget() is w._items_view()
-    w.close()
     print("opening page: ok")
+
+    # With very many models, the ones to show are found in the background.
+    app_module.MANY_MODELS = 0
+    found = lambda: w._search is None and w._search_running is None  # noqa: E731
+    w.search.setText("gear")
+    w._on_search()
+    assert w._search is not None and "Loading" in w.showing.text.text()
+    assert settle(found) and names() == ["ring_gear", "sun_gear"], names()
+    w.search.setText("wings")
+    w._on_search()
+    w.search.setText("")
+    w._on_search()  # replaces the one before, which hasn't finished
+    assert settle(found) and len(w.models.rows) == 6
+    # Something edited while it is searching isn't undone by older results.
+    w.refresh_soon()
+    path = w.models.rows[0]["path"]
+    w.library.update(path, tags="late")
+    w._on_thumbnail(path, {"dx": 1.0, "dy": 2.0, "dz": 3.0, "tris": 4})
+    assert settle(found) and w.models.rows[0]["tags"] == "late" and w.models.rows[0]["dx"] == 1.0, w.models.rows[0]
+    w.library.update(path, tags="")
+    # A scan saves in the background: new and deleted files, and a document that describes models already there.
+    extra = drive / "Clips" / "spare_clip.stl"
+    shutil.copy(drive / "Clips" / "plain_clip.stl", extra)
+    (drive / "Clips" / "README.txt").write_text("Spring steel")
+    w.rescan()
+    assert settle(lambda: w.scan_thread.isFinished() and found() and len(w.models.rows) == 7)
+    assert w.library.docs_for(str(extra)) == w.library.docs_for(str(drive / "Clips/plain_clip.stl")) == [str(drive / "Clips/README.txt")]
+    extra.unlink()
+    (drive / "Clips" / "README.txt").unlink()
+    w.rescan()
+    assert settle(lambda: w.scan_thread.isFinished() and found() and len(w.models.rows) == 6)
+    assert w.library.docs_for(str(drive / "Clips/plain_clip.stl")) == []
+    # The bar that says what is going on, and the Activity window. New models are saved, and shown, while it scans.
+    w.show_activity()
+    log = lambda: [(i.text(1), i.text(2)) for i in map(w.activity_dialog.list.topLevelItem, range(w.activity_dialog.list.topLevelItemCount()))]  # noqa: E731
+    assert settle(lambda: any(what == "Scanning" for what, _ in log())) and ("Read for search", str(extra)) in log(), log()
+    assert "PrintDrive: 6 models and" in w.activity_dialog.summary.text(), w.activity_dialog.summary.text()
+    w._update_status()
+    assert not w.activity.isVisible()
+    slow, real_list, every = [], library_module._list_directory, library_module.SAVE_EVERY
+    recycled = drive / "#recycle"
+    for place in (extra, recycled / "deleted.stl"):
+        place.parent.mkdir(exist_ok=True)
+        shutil.copy(drive / "Clips" / "plain_clip.stl", place)
+
+    def list_slowly(path, **which):
+        while slow and path.endswith("files"):  # the last directory to be answered
+            time.sleep(0.02)
+        return real_list(path, **which)
+
+    library_module._list_directory, library_module.SAVE_EVERY = list_slowly, 0
+    slow.append(True)
+    try:
+        w.rescan()
+        assert settle(lambda: len(w.models.rows) == 7), "new models aren't shown until the scan ends"
+        assert w.scan_thread.isRunning() and w.library.count() == 7, "nothing may be removed before the scan ends"
+        w._update_status()
+        assert w.keep_awake.on, "the computer may go to sleep while it scans"
+        assert w.activity.isVisible() and "Scanning PrintDrive: " in w.activity.text.text() and w.activity.bar.maximum() == 0
+    finally:
+        slow.clear()
+        library_module._list_directory, library_module.SAVE_EVERY = real_list, every
+    assert settle(lambda: w.scan_thread.isFinished() and found() and not w.indexer.isRunning()) and w.library.count() == 7
+    extra.unlink()
+    shutil.rmtree(recycled)
+    w.rescan()
+    assert settle(lambda: w.scan_thread.isFinished() and found() and len(w.models.rows) == 6)
+    w.activity_dialog.close()
+    duration, left = app_module.activity.duration, app_module.activity.time_left
+    assert [duration(s) for s in (5, 61, 7300)] == ["5 s", "1 min 1 s", "2 h 1 min"]
+    assert left(1, 100, 5) == "" and left(50, 100, 20) == "less than a minute left" and left(10, 100, 60) == "about 9 min left"
+    changes = []
+    w.rescan()
+    w.scan_thread.scanned.connect(lambda folder, changed: changes.append(changed))
+    assert settle(lambda: w.scan_thread.isFinished() and changes) and changes == [False]
+    w.refresh_soon()
+    w.close()  # while it is searching
+    print("many models: ok")
 
 
 def isolate(settings_dir):
@@ -968,6 +1113,193 @@ def remove_test_data():
         org = next((p for p in [place, *place.parents] if p.name == TEST_ORG), None)
         if org is not None:
             shutil.rmtree(org, ignore_errors=True)
+
+
+def check_import(w, root):
+    """Choosing which types of file to take from a folder, when adding it and later."""
+    place = root / "Mixed"
+    for name in ("Kit/part.stl", "Kit/part.chitubox", "Kit/photo.jpg", "Kit/part.ply", "Kit/notes.txt", "Backup/App/help.html", "Kit/._part.stl"):
+        (place / name).parent.mkdir(parents=True, exist_ok=True)
+        (place / name).write_bytes(b"zebra")
+    trimesh.creation.box((5, 5, 5)).export(place / "Kit/part.stl")
+    place = str(place.resolve())
+    sides = lambda d: tuple(sorted(s.topLevelItem(i).data(0, app_module.importing.TYPE) for i in range(s.topLevelItemCount())) for s in (d.left, d.right))  # noqa: E731
+    kept = lambda: {r["ext"] for r in w.library.search(folder=place)}  # noqa: E731
+    settled = lambda: not w.scan_thread.isRunning() and not w.indexer.isRunning()  # noqa: E731
+
+    def pick(side, *types):
+        side.clearSelection()
+        for i in range(side.topLevelItemCount()):
+            side.topLevelItem(i).setSelected(side.topLevelItem(i).data(0, app_module.importing.TYPE) in types)
+
+    real_exec, listed = app_module.importing.ImportDialog.exec, []
+
+    def use(dialog):  # .ply out, .jpg in; the arrows, and what a drag ends with
+        dialog.show()
+        assert dialog.ok.isDefault()  # Return imports
+        assert dialog.tabs.count() == 2
+        assert settle(lambda: dialog.thread_.isFinished() and not dialog.timer.isActive())
+        assert sides(dialog) == ([".html", ".jpg", ".txt"], [".chitubox", ".ply", ".stl"]), sides(dialog)
+        assert "6 files" in dialog.status.text() and not dialog.to_left.isEnabled()
+        pick(dialog.right, ".ply", ".chitubox")
+        dialog.to_left.click()
+        assert sides(dialog)[1] == [".stl"] and sorted(dialog.left.chosen()) == [".chitubox", ".ply"]
+        pick(dialog.left, ".chitubox", ".jpg")
+        dialog.right.dropped.emit(dialog.left.chosen())
+        assert sides(dialog) == ([".html", ".ply", ".txt"], [".chitubox", ".jpg", ".stl"]), sides(dialog)
+        listed.append(dialog.found())
+        dialog.accept()
+        return dialog.result()
+
+    def change(dialog):  # as it was left; .jpg out again
+        dialog.show()
+        assert settle(lambda: not dialog.timer.isActive())
+        assert sides(dialog) == ([".html", ".ply", ".txt"], [".chitubox", ".jpg", ".stl"]), sides(dialog)
+        dialog.left.dropped.emit([".jpg"])
+        dialog.accept()
+        return dialog.result()
+
+    def early(dialog):  # before it has looked at anything
+        dialog.accept()
+        return dialog.result()
+
+    def cancel(dialog):
+        dialog.reject()
+        return dialog.result()
+
+    try:
+        app_module.importing.ImportDialog.exec = cancel
+        w.import_folders([place])
+        assert place not in w.library.folders()
+        app_module.importing.ImportDialog.exec = use
+        w.import_folders([place])
+        assert listed[0][place] and settle(lambda: settled() and len(kept()) == 3) and kept() == {"stl", "chitubox", "jpg"}, kept()
+        docs = [Path(r["path"]).name for r in w.library.conn.execute("SELECT path FROM docs WHERE folder = ?", (place,))]
+        assert docs == ["notes.txt"], ("documents that describe no model are left out", docs)
+        assert w.library.count() == 9 and len(w.library.search("zebra", folder=place)) == 3
+        other = w.type_filter
+        other.set_types(["Other"])
+        assert {r["ext"] for r in w.library.search(ext=other.exts(), not_ext=other.not_exts())} == {"chitubox", "jpg"}
+        other.set_types([])
+        w.rescan([place])
+        assert settle(settled) and kept() == {"stl", "chitubox", "jpg"}, "a rescan forgot the choice"
+        app_module.importing.ImportDialog.exec = change
+        w.choose_types(place)
+        assert settle(lambda: settled() and len(kept()) == 2) and kept() == {"stl", "chitubox"}, kept()
+        w.remove_folders([place])
+        assert not w.library.folder_types(place)
+        # The Folders tab: one left out before anything is added, and two folders at once.
+        def leave_out(dialog):
+            dialog.show()
+            dialog.tabs.setCurrentIndex(1)
+            tree = dialog.tree
+            assert settle(lambda: dialog.thread_.isFinished() and not dialog.timer.isActive() and tree.topLevelItemCount() == 2)
+            backup, kit = tree.topLevelItem(0), tree.topLevelItem(1)
+            assert [backup.text(0), backup.text(1), kit.text(0), kit.text(1)] == ["Backup", "1", "Kit", "5"]
+            kit.setCheckState(0, Qt.CheckState.Checked)
+            assert sides(dialog) == ([".html"], []) and "1 left out" in dialog.tabs.tabText(1), sides(dialog)
+            kit.setCheckState(0, Qt.CheckState.Unchecked)
+            backup.setCheckState(0, Qt.CheckState.Checked)
+            assert ".html" not in sides(dialog)[0] and dialog.found() and dialog.ignored(place) == [os.path.join(place, "Backup")]
+            dialog.accept()
+            return dialog.result()
+
+        app_module.importing.ImportDialog.exec = leave_out
+        w.import_folders([place])
+        assert settle(lambda: settled() and len(kept()) == 3) and w.library.ignored(place) == [os.path.join(place, "Backup")]
+        w.remove_folders([place])
+
+        def put_back(dialog):  # left out before it was looked through, and put back after: it has to look again
+            kit = os.path.join(place, "Kit")
+            dialog.show()
+            assert dialog.tree.topLevelItemCount() == 2 and not dialog.tree.topLevelItem(0).text(1)
+            dialog.thread_.wait()
+            thread = app_module.importing.ListThread([place], dialog, [kit])
+            thread.start()
+            thread.wait()
+            assert set(thread.counts()) == {".html"} and thread.found() and not thread.not_looked_in()
+            thread.set_ignored([])
+            assert not thread.found() and thread.not_looked_in() == [kit]
+            dialog.reject()
+            return dialog.result()
+
+        app_module.importing.ImportDialog.exec = put_back
+        w.import_folders([place, str(root)])
+        app_module.importing.ImportDialog.exec = early
+        w.import_folders([place])
+        assert settle(lambda: settled() and len(kept()) == 3) and kept() == {"stl", "chitubox", "ply"}, kept()
+        # Folders inside it to ignore, with the tags kept, and the insides of Mac apps.
+        for name in ("Old/deep/one.stl", "Old/two.stl", "Tool.app/Contents/bed.stl", "notes.app/three.stl"):
+            Path(place, name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(Path(place, "Kit/part.stl"), Path(place, name))
+        stems = lambda: sorted(r["name"] for r in w.library.search(folder=place))  # noqa: E731
+        w.rescan([place])
+        assert settle(lambda: settled() and len(stems()) == 6) and stems() == ["one", "part", "part", "part", "three", "two"], stems()
+        old = os.path.join(place, "Old")
+        w.library.update(os.path.join(old, "two.stl"), tags="keep me")
+        assert w.library.models_below(place)[old] == 2
+        real_question = app_module.QMessageBox.question
+        app_module.QMessageBox.question = lambda *a: app_module.QMessageBox.StandardButton.Yes
+        try:
+            w.rescan([place])  # stopped, and done again without the folder
+            w.ignore_folder(place, old)
+        finally:
+            app_module.QMessageBox.question = real_question
+        assert settle(lambda: settled() and len(stems()) == 4) and w.library.ignored(place) == [old], stems()
+        w.rescan([place])
+        assert settle(settled) and "two" not in stems(), "a rescan brought an ignored folder back"
+        app_module.importing.ImportDialog.exec = early
+        # The window with check boxes: folders with models are there at once, the others when the drive has answered.
+        real_ignored, real_subfolders = app_module.importing.IgnoredDialog.exec, app_module.importing.subfolders
+        slow_drive = [True]
+
+        def answer(path):
+            while slow_drive:
+                time.sleep(0.01)
+            return real_subfolders(path)
+
+        def tick(dialog):
+            dialog.show()
+            assert dialog.ok.isDefault()
+            inside = lambda: [dialog.tree.topLevelItem(i).text(0) for i in range(dialog.tree.topLevelItemCount())]  # noqa: E731
+            item = lambda name: dialog.tree.topLevelItem(inside().index(name))  # noqa: E731
+            assert inside() == ["Kit", "notes.app", "Old"] and "Looking" in dialog.status.text(), inside()
+            assert item("Old").checkState(0) == Qt.CheckState.Checked and item("Kit").text(1) == "3"
+            item("Kit").setCheckState(0, Qt.CheckState.Checked)
+            slow_drive.clear()
+            assert settle(lambda: not dialog.status.text()) and inside() == ["Backup", "Kit", "notes.app", "Old"], inside()
+            item("Old").setExpanded(True)
+            assert settle(lambda: not dialog.status.text()) and item("Old").child(0).text(0) == "deep"
+            item("Old").child(0).setCheckState(0, Qt.CheckState.Checked)
+            assert dialog.ignored() == [os.path.join(place, "Kit"), old], dialog.ignored()
+            dialog.accept()
+            return dialog.result()
+
+        def untick(dialog):
+            for i in range(dialog.tree.topLevelItemCount()):
+                dialog.tree.topLevelItem(i).setCheckState(0, Qt.CheckState.Unchecked)
+            dialog.accept()
+            return dialog.result()
+
+        app_module.importing.subfolders = answer
+        try:
+            app_module.importing.IgnoredDialog.exec = tick
+            w.edit_ignored(place)
+            assert settle(lambda: settled() and stems() == ["three"]), stems()
+            app_module.importing.IgnoredDialog.exec = untick
+            w.edit_ignored(place)
+        finally:
+            slow_drive.clear()
+            app_module.importing.IgnoredDialog.exec, app_module.importing.subfolders = real_ignored, real_subfolders
+        assert settle(lambda: settled() and len(stems()) == 6) and w.library.ignored(place) == [], stems()
+        assert w.library.get(os.path.join(old, "two.stl"))["tags"] == "keep me"
+        w.library.set_ignored(place, [old])
+        w.remove_folders([place])
+        assert w.library.ignored(place) == []
+    finally:
+        app_module.importing.ImportDialog.exec = real_exec
+    assert settle(settled) and w.library.count() == 6
+    print("import: ok")
 
 
 def main():

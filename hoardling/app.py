@@ -1,6 +1,7 @@
 """Hoardling3D main window."""
 
 import html
+import math
 import os
 import re
 import sys
@@ -48,6 +49,8 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QShortcut,
+    QTextLayout,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -83,10 +86,10 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from hoardling import __version__, backups, desktop, feedback, settings, tags
-from hoardling.gcode import GCODE_EXTS
+from hoardling import __version__, activity, backups, desktop, feedback, importing, settings, tags
+from hoardling.gcode import GCODE_EXTS, bgcode_available
 from hoardling.indexer import IndexThread
-from hoardling.library import SORTS, AvailabilityThread, CopyBackupsThread, Library, ScanThread, split_tags
+from hoardling.library import SORTS, AvailabilityThread, CopyBackupsThread, Library, ScanThread, SearchThread, normalize_folder, split_tags
 from hoardling.loader import mesh_stats
 from hoardling.thumbnails import THUMB_SIZE, ThumbnailManager
 from hoardling.viewer import ModelViewer
@@ -98,7 +101,7 @@ TYPE_FILTERS = {
     "OBJ": ["obj"],
     "STEP": ["step", "stp"],
     "G-code": ["gcode", "bgcode"],
-    "Other": ["ply", "off", "glb", "gltf"],
+    "Other": [],  # everything else
 }
 NO_FOLDER, ALL_MODELS, FAVORITES = "__none__", "__all__", "__favorites__"
 ICON_DIR = Path(__file__).parent / "resources"
@@ -114,6 +117,8 @@ UNAVAILABLE_GREY = QColor("#9a9aa2")
 # The file type shown on each thumbnail in the grid.
 BADGE_FILL, BADGE_BORDER, BADGE_TEXT = QColor("#e6e6e9"), QColor("#a0a0a6"), QColor("#4a4a50")
 BADGE_FONT = 11  # pixels
+MANY_MODELS = 10_000  # with more than this in the library, find the ones to show in the background
+LAYOUT_BATCH = 5_000  # thumbnails placed in the grid at a time
 AVAILABILITY_CHECK_MS = 15_000  # how often to look for folders coming and going (network shares, drives)
 
 
@@ -252,15 +257,36 @@ class GridDelegate(QStyledItemDelegate):
 
     cell = QSize()
 
+    def name_rect(self, item, style):
+        """The full width of the name's area, but only as many lines as the name takes."""
+        area = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, item, item.widget)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, item, item.widget) + 1
+        layout = QTextLayout(item.text, item.font)
+        layout.setTextOption(QTextOption(Qt.AlignmentFlag.AlignHCenter))  # wraps as the style does
+        height = 0
+        layout.beginLayout()
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(area.width() - 2 * margin)
+            height += line.height()
+        layout.endLayout()
+        area.setHeight(min(area.height(), math.ceil(height)))
+        return area
+
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
         item = QStyleOptionViewItem(option)
         self.initStyleOption(item, index)
         style = option.widget.style() if option.widget else QApplication.style()
+        shown = QStyleOptionViewItem(option)
+        if item.state & QStyle.StateFlag.State_Selected and not item.showDecorationSelected:
+            # Only the name is highlighted, not the empty lines that are kept below it for longer ones.
+            shown.rect = option.rect.adjusted(0, 0, 0, self.name_rect(item, style).bottom() - option.rect.bottom())
+        super().paint(painter, shown, index)
         icon = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, item, option.widget)
         ext = index.data(Qt.ItemDataRole.UserRole)["ext"]
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         font.setPixelSize(BADGE_FONT)
+        if not ext:
+            return
         text = QFontMetrics(font).size(0, ext)
         box = QRectF(0, 0, text.width() + 8, text.height() + 2)
         box.moveBottomRight(QPointF(icon.right() - 1.5, icon.bottom() - 1.5))  # on half points, so the line is crisp
@@ -315,6 +341,8 @@ class ModelTable(QAbstractTableModel):
         self._loading = QIcon(placeholder("Rendering…"))
         self._broken = QIcon(placeholder("No preview"))
 
+    refreshed = Signal()  # some of the rows shown have new contents. Cheaper than dataChanged for very many
+
     def set_rows(self, rows):
         old_paths = [r["path"] for r in self.rows]
         self._library_order = rows
@@ -322,8 +350,7 @@ class ModelTable(QAbstractTableModel):
             # Same models in the same order (e.g. a refresh while indexing): update in place,
             # so the view keeps its scroll position and selection.
             self._apply_sort()
-            if self.rows:
-                self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, len(COLUMNS) - 1))
+            self.refreshed.emit()
             return
         self.beginResetModel()
         self._apply_sort()
@@ -420,8 +447,7 @@ class ModelTable(QAbstractTableModel):
         """Change fields of several rows, with one repaint."""
         for row in rows:
             row.update({name: value(row) if callable(value) else value for name, value in fields.items()})
-        if self.rows:
-            self.dataChanged.emit(self.index(0, 0), self.index(len(self.rows) - 1, len(COLUMNS) - 1))
+        self.refreshed.emit()
 
     def row_at(self, index):
         return self.rows[index.row()] if index.isValid() else None
@@ -625,8 +651,8 @@ class TypeFilter(QComboBox):
         self.all_box = self._add_box(self.ALL, lambda: self.set_types([]))
         self.menu.addSeparator()
         self.boxes = {}
-        for name, exts in TYPE_FILTERS.items():
-            label = f"{name} ({', '.join(e.upper() for e in exts)})" if name == "Other" else name
+        for name in TYPE_FILTERS:
+            label = "Other types" if name == "Other" else name
             self.boxes[name] = self._add_box(label, self._ticked)
         self.set_types([])
 
@@ -658,8 +684,14 @@ class TypeFilter(QComboBox):
             self.changed.emit()
 
     def exts(self):
-        """The file extensions to show, or None for all of them."""
-        return [ext for name in self.types for ext in TYPE_FILTERS[name]] or None
+        """The file extensions to show, or None for all of them, other than those in not_exts()."""
+        return None if "Other" in self.types else [ext for name in self.types for ext in TYPE_FILTERS[name]] or None
+
+    def not_exts(self):
+        """With Other ticked: the file extensions to leave out, as any others are shown."""
+        if "Other" not in self.types:
+            return None
+        return [ext for name, exts in TYPE_FILTERS.items() if name not in self.types for ext in exts]
 
     def showPopup(self):
         self.menu.setMinimumWidth(self.width())
@@ -681,7 +713,17 @@ class ShowingBar(QWidget):
         layout.setContentsMargins(10, 4, 10, 4)
         layout.addWidget(self.text, 1)
         layout.addWidget(self.all_types)
-        self.setFixedHeight(self.all_types.sizeHint().height() + 8)  # the same with and without the button
+        sort_label = QLabel("Sort by:")
+        self.sort = QComboBox()
+        self.sort.addItems(SORTS)
+        self.sort.setToolTip("Choose the order. In the list view, you can also click a column header.")
+        sort_label.setBuddy(self.sort)
+        layout.addWidget(sort_label)
+        layout.addWidget(self.sort)
+        self.setFixedHeight(max(self.all_types.sizeHint().height(), self.sort.sizeHint().height()) + 8)  # the same with and without the button
+
+    def show_loading(self):
+        self.text.setText("Loading…")
 
     def show_what(self, place, types, search, count):
         parts = [place, ", ".join(types) + " only" if types else "All file types"]
@@ -954,12 +996,27 @@ class MainWindow(QMainWindow):
         thumbnail_dir, self.thumbs_fallback = settings.thumbnail_dir(self.default_thumbnail_dir)
         self.thumbs = ThumbnailManager(thumbnail_dir, THUMB_SIZE, self)
         self.indexer = IndexThread(self.library.db_path, self)
-        self.indexer.batchSaved.connect(lambda: self.index_refresh_timer.start())
+        self._index_again = False  # asked for while it was running
+        self._looking = None  # the import window's thread, while it is open
+        self.keep_awake = desktop.KeepAwake()
+        self._just_found = {}  # folder -> what the import window found in it, for the next scan
+        self.indexer.batchSaved.connect(self._on_index_batch)
         self.indexer.finished.connect(self._on_index_finished)
         self._closing = False
         self.thumbs.ready.connect(self._on_thumbnail)
+        self.activity_log = activity.Log()
+        self.activity_dialog = None
+        self.scan_history = {}  # folder -> how its latest scan went, for the Activity window
+        self.indexer.log = self.activity_log.add
         self.scan_thread = None
         self._scan_queue = []
+        self._search = None  # the SearchThread whose models are to be shown; it waits for the one running
+        self._search_running = None
+        self._query_shown = None
+        self._model_count = 0
+        self._found_stats = {}  # dimensions saved since that search began
+        self._stats_changes = 0
+        self._indexed_any = self._indexed_names = False  # since the models were last refreshed
         self.unavailable = set()  # library folders that are missing, e.g. on a drive that is not connected
         self._availability_thread = None
         self.view_mode = "medium"
@@ -970,6 +1027,7 @@ class MainWindow(QMainWindow):
         self._build_status()
         self._build_menus()
 
+        self._search_seconds = 0  # how long the latest one took
         self.search_timer = QTimer(self, singleShot=True, interval=200)
         self.search_timer.timeout.connect(self._on_search)
         # While indexing, refresh search results now and then, so newly indexed matches appear.
@@ -1005,7 +1063,7 @@ class MainWindow(QMainWindow):
         self.update_open_labels()
 
         self._reload_sidebar()
-        self.refresh()
+        self.refresh_soon()
         self.copy_backups()
         self.start_indexing()  # anything left over from last time
         if self.library.folders():
@@ -1082,11 +1140,6 @@ class MainWindow(QMainWindow):
         self.type_filter.changed.connect(self._on_search)
         tb.addWidget(self.type_filter)
 
-        self.sort = QComboBox()
-        self.sort.addItems(SORTS)
-        self.sort.setToolTip("Choose the order. In the list view, you can also click a column header.")
-        self.sort.currentTextChanged.connect(self._on_sort_menu)
-        tb.addWidget(self.sort)
         tb.addWidget(self.coffee_button)
 
         # Shortcuts that only work in full-screen preview.
@@ -1103,7 +1156,7 @@ class MainWindow(QMainWindow):
     def _build_body(self):
         self.sidebar = QListWidget()
         self.sidebar.setMinimumWidth(180)
-        self.sidebar.currentItemChanged.connect(lambda *_: self.refresh())
+        self.sidebar.currentItemChanged.connect(lambda *_: self.refresh_soon())
         self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
 
@@ -1115,6 +1168,8 @@ class MainWindow(QMainWindow):
         self.grid.setResizeMode(QListView.ResizeMode.Adjust)
         self.grid.setMovement(QListView.Movement.Static)
         self.grid.setUniformItemSizes(True)
+        self.grid.setLayoutMode(QListView.LayoutMode.Batched)  # show the first ones right away, then place the rest
+        self.grid.setBatchSize(LAYOUT_BATCH)
         self.grid.setWordWrap(True)
         self.grid.setSpacing(6)
         self.grid.setItemDelegate(GridDelegate(self.grid))
@@ -1141,6 +1196,7 @@ class MainWindow(QMainWindow):
         for view in (self.grid, self.list):
             view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             view.doubleClicked.connect(self._open_current)
+            self.models.refreshed.connect(view.viewport().update)
             view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             view.customContextMenuRequested.connect(lambda pos, v=view: self._item_menu(v, pos))
         self.grid.selectionModel().currentChanged.connect(self._on_select)
@@ -1152,6 +1208,8 @@ class MainWindow(QMainWindow):
         self.center.addWidget(self.list)
         self.center.addWidget(self.empty)
         self.showing = ShowingBar()
+        self.sort = self.showing.sort
+        self.sort.currentTextChanged.connect(self._on_sort_menu)
         self.showing.all_types.clicked.connect(lambda: self.type_filter.set_types([]))
         self.center_panel = QWidget()
         middle = QVBoxLayout(self.center_panel)
@@ -1193,7 +1251,15 @@ class MainWindow(QMainWindow):
         self.main_split.setStretchFactor(1, 3)
         self.main_split.setStretchFactor(2, 2)
         self.main_split.setSizes([200, 700, 500])
-        self.setCentralWidget(self.main_split)
+        self.activity = activity.ActivityBar()
+        self.activity.details.connect(self.show_activity)
+        everything = QWidget()
+        column = QVBoxLayout(everything)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.main_split, 1)
+        column.addWidget(self.activity)
+        self.setCentralWidget(everything)
 
     def _build_menus(self):
         """A Windows-style menu bar: File, Edit, View, Help, inside the window on every platform."""
@@ -1254,6 +1320,7 @@ class MainWindow(QMainWindow):
             view_menu.addAction(self.view_actions[mode])
         view_menu.addSeparator()
         view_menu.addAction(self.preview_action)
+        action(view_menu, "&Activity…", self.show_activity)
         view_menu.addSeparator()
         self._combo_menu(view_menu, "&Sort By", self.sort)
         view_menu.addMenu(self.type_filter.menu)
@@ -1308,7 +1375,7 @@ class MainWindow(QMainWindow):
 
     def tags_changed(self):
         """Show tags changed across the library."""
-        self.refresh()
+        self.refresh_soon()
         self.details.tags.set_completions(self.library.all_tags())
 
     def show_search(self, text):
@@ -1337,7 +1404,7 @@ class MainWindow(QMainWindow):
         QSettings().setValue("use_titles", on)
         self.models.layoutAboutToBeChanged.emit()
         self.models.layoutChanged.emit()  # the grid and list redraw with the other names
-        self.refresh()  # and the Name sort follows them
+        self.refresh_soon()  # and the Name sort follows them
         self.details.show_row(self.details.row)
 
     def _set_show_details(self, on):
@@ -1403,8 +1470,9 @@ class MainWindow(QMainWindow):
                     "<p>Organize, browse, find and view your 3D printing files.</p>"
                     "<p>Copyright © 2026 Jim Callahan.<br>Licensed under the "
                     f'<a href="{feedback.REPO_URL}/blob/main/LICENSE.md">PolyForm Shield License 1.0.0</a>.</p>'
-                    "<p>Binary G-code is read with Prusa's libbgcode, which has its own license (AGPL-3.0): "
-                    f'<a href="{feedback.REPO_URL}/blob/main/THIRD_PARTY.md">third-party software</a>.</p>')
+                    + ("<p>Binary G-code is read with Prusa's libbgcode, which has its own license (AGPL-3.0): "
+                       if bgcode_available() else "<p>It uses other people's work, under their own licenses: ")
+                    + f'<a href="{feedback.REPO_URL}/blob/main/THIRD_PARTY.md">third-party software</a>.</p>')
         box.exec()
 
     def _build_status(self):
@@ -1453,11 +1521,77 @@ class MainWindow(QMainWindow):
     def choose_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Add a folder of 3D models")
         if folder:
-            self.add_folder(folder)
+            self.import_folders([folder])
 
-    def add_folder(self, folder):
+    def import_folders(self, folders):
+        """Ask which types of file to take, then add the folders."""
+        folders = list(dict.fromkeys(normalize_folder(f) for f in folders))
+        dialog = importing.ImportDialog(folders, parent=QApplication.activeWindow() or self)
+        self._looking = dialog.thread_
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        self._looking = None
+        if accepted:
+            if len(folders) > 1 and self._shown() == NO_FOLDER:
+                self._show_in_sidebar(ALL_MODELS)  # rather than just the first of them
+            for folder in folders:
+                found = dialog.found().get(folder)
+                self.add_folder(folder, dialog.choices(), found, dialog.ignored(folder))
+        dialog.deleteLater()
+
+    def choose_types(self, folder):
+        """Change which types of file are taken from a folder in the library."""
+        dialog = importing.ImportDialog([folder], self.library.folder_types(folder), self, self.library.ignored(folder))
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.library.set_folder_types(folder, dialog.choices())
+            self._rescan_with(folder, dialog.found().get(folder))
+        dialog.deleteLater()
+
+    def _rescan_with(self, folder, found):
+        """Rescan, using what was just found there, if anything."""
+        if found:
+            self._just_found[folder] = found
+        self._scan_afresh(folder)
+
+    def _scan_afresh(self, folder):
+        """Scan with what was just chosen for the folder. A scan that is going on is stopped, and done again after."""
+        if self.scan_thread and self.scan_thread.isRunning() and folder in self.scan_thread.folders:
+            self._scan_queue += [f for f in self.scan_thread.folders if f != folder and f not in self._scan_queue]
+            self.scan_thread.requestInterruption()
+        self.rescan([folder])
+
+    def set_ignored(self, folder, paths):
+        self.library.set_ignored(folder, paths)
+        self._scan_afresh(folder)
+
+    def edit_ignored(self, folder):
+        before = self.library.ignored(folder)
+        dialog = importing.IgnoredDialog(folder, before, self.library.models_below(folder), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.ignored() != before:
+            self.set_ignored(folder, dialog.ignored())
+        dialog.deleteLater()
+
+    def ignore_folder(self, folder, path):
+        """Ignore a folder inside a library folder, after asking."""
+        count = self.library.models_below(folder)[path]
+        text = (
+            f"{'Its one model leaves' if count == 1 else f'Its {count:,} models leave'} your library. The files aren't "
+            "touched, and tags come back if you stop ignoring it.\n\nTo undo this, right-click "
+            f"“{Path(folder).name or folder}” in the sidebar and choose Ignored folders…"
+        )
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(self, f"Ignore “{Path(path).name}”?", text, buttons.Yes | buttons.Cancel) == buttons.Yes:
+            self.set_ignored(folder, [*self.library.ignored(folder), path])
+
+    def add_folder(self, folder, types=None, found=None, ignored=()):
+        """types: {type: whether to take it}, if not the usual. found: what is in the folder, if that is known.
+        ignored: folders inside it to leave out."""
         folder = self.library.add_folder(folder)  # normalized, e.g. no trailing slash
-        self.folder_added(folder)
+        if types:
+            self.library.set_folder_types(folder, types)
+        if ignored:
+            self.library.set_ignored(folder, [*self.library.ignored(folder), *ignored])
+        self._reload_sidebar()
+        self._rescan_with(folder, found)
         if self._shown() == NO_FOLDER:
             self._show_in_sidebar(folder)
 
@@ -1472,35 +1606,47 @@ class MainWindow(QMainWindow):
                 self._scan_queue.append(folder)
         if self.scan_thread and self.scan_thread.isRunning():
             return  # picked up when the current scan finishes
-        self.scan_thread = ScanThread(self._scan_queue, self)
-        self._scan_queue = []
+        self.scan_thread = ScanThread(self._scan_queue, self.library.db_path, self, self.activity_log.add, self._just_found)
+        self._scan_queue, self._just_found = [], {}
+        self.scan_thread.foundSome.connect(self._on_found_some)
         self.scan_thread.scanned.connect(self._on_scanned)
         self.scan_thread.unavailable.connect(self._on_unavailable)
         self.scan_thread.finished.connect(self._on_scan_finished)
         self.scan_thread.start()
 
+    def _on_found_some(self, folder):
+        if folder in self.library.folders():
+            self.refresh_soon()
+
     def _on_scan_finished(self):
-        self.refresh()
+        for folder, *result in self.scan_thread.summaries:
+            self.scan_history[folder] = (time.time(), *result)
+        self._update_activity()
+        if self.center.currentWidget() is self.empty:
+            self.refresh_soon()  # no longer gathering treasure
         self.scanFinished.emit()
         if self._scan_queue:
             self.rescan(list(self._scan_queue))
 
-    def _on_scanned(self, folder, files, docs, unreadable):
+    def _on_scanned(self, folder, changed):
         if folder not in self.library.folders():
             return  # removed while scanning
-        self.library.sync_folder(folder, files, docs, unreadable)
         if folder in self.unavailable:
             self.unavailable.discard(folder)
             self._reload_sidebar()
-        self.refresh()
-        self.start_indexing()
+            changed = True  # it was greyed out
+        if self.thumbs.retry_unreachable(folder):
+            changed = True
+        if changed:
+            self.refresh_soon()
+            self.start_indexing()
 
     def _on_unavailable(self, folder):
         """The folder is missing, unreadable or empty: keep its models and tags, and show it as not connected."""
         if folder in self.library.folders() and folder not in self.unavailable:
             self.unavailable.add(folder)
             self._reload_sidebar()
-            self.refresh()
+            self.refresh_soon()
 
     def _poll_drives(self):
         drives = desktop.drives_signature()
@@ -1579,18 +1725,31 @@ class MainWindow(QMainWindow):
     # ---- search index ----
 
     def start_indexing(self):
-        if not self._closing and not self.indexer.isRunning():
+        if self.indexer.isRunning():
+            self._index_again = True
+        elif not self._closing:
+            self._index_again = False
             self.indexer.start(QThread.Priority.LowPriority)
 
     def _on_index_finished(self):
         # Files added while the indexer was finishing up are picked up by another pass.
-        if not self._closing and self.library.index_pending():
+        # Ones that couldn't be reached wait until their folder is scanned again.
+        if not self._closing and (self._index_again or self.library.index_pending() > len(self.indexer.skipped)):
             self.start_indexing()
-        self._on_index_progress()
+        self._on_index_progress(finished=True)
 
-    def _on_index_progress(self):
+    def _on_index_batch(self, names):
+        self._indexed_any = True
+        self._indexed_names |= names
+        if not self.index_refresh_timer.isActive():
+            # Now and then, and less often if it takes long.
+            self.index_refresh_timer.start(max(1500, round(self._search_seconds * 10_000)))
+
+    def _on_index_progress(self, finished=False):
         # Newly indexed files can match the search, and can have a name of their own to show.
-        self.refresh()
+        if self._indexed_names or (self._indexed_any and (finished or self.search.text().strip())):
+            self._indexed_any = self._indexed_names = False
+            self.refresh_soon()
         if self.details.row:
             row = self.library.get(self.details.row["path"])
             if row:
@@ -1601,20 +1760,74 @@ class MainWindow(QMainWindow):
         if self._shown() == NO_FOLDER and (self.search.text().strip() or self.type_filter.types):
             self._show_in_sidebar(ALL_MODELS)  # refreshes
         else:
-            self.refresh()
+            self.refresh_soon()
+
+    def _query(self):
+        """What to show, for Library.search."""
+        key = self._shown()
+        return {
+            "text": self.search.text(),
+            "ext": self.type_filter.exts(),
+            "not_ext": self.type_filter.not_exts(),
+            "folder": None if key in (ALL_MODELS, FAVORITES) else key,
+            "favorites": key == FAVORITES,
+            "sort": self.sort.currentText(),
+            "titles": self.models.use_titles,
+        }
+
+    def _count_models(self):
+        self._model_count = self.library.count()  # kept for the status bar: counting very many takes a moment
+        return self._model_count
 
     def refresh(self):
+        """Show the models of the folder, search and file types chosen, as they are in the library now."""
+        self._search = None  # no longer needed
+        self._count_models()
+        self._show_rows([] if self._shown() == NO_FOLDER else self.library.search(**self._query()))
+
+    def refresh_soon(self):
+        """The same, but in the background if there are very many models."""
+        if self._closing:
+            return
+        if self._shown() == NO_FOLDER or self._count_models() <= MANY_MODELS:
+            self.refresh()
+            return
+        query = self._query()
+        if query != self._query_shown:
+            self.showing.setVisible(True)
+            self.showing.show_loading()
+        self._found_stats, self._stats_changes = {}, 0
+        self._changes_before = self.library.conn.total_changes
+        self._search = SearchThread(self.library.db_path, query)
+        self._search.finished.connect(self._on_search_done)
+        if not self._search_running:
+            self._search_running = self._search
+            self._search.start()
+
+    def _on_search_done(self):
+        thread, self._search_running = self._search_running, None
+        if self._closing or not self._search:
+            return
+        if thread is not self._search:  # another has been asked for meanwhile
+            self._changes_before, self._stats_changes = self.library.conn.total_changes, 0
+            self._search_running = self._search
+            self._search.start()
+            return
+        self._search = None
+        self._search_seconds = thread.seconds
+        if self.library.conn.total_changes - self._changes_before != self._stats_changes:
+            self.refresh_soon()  # something was edited meanwhile, so these may be out of date
+        elif thread.rows is not None:
+            self._show_rows(thread.rows)
+            for path, stats in self._found_stats.items():
+                self.models.refresh_path(path, **stats)
+
+    def _show_rows(self, rows):
         key = self._shown()
-        rows = [] if key == NO_FOLDER else self.library.search(
-            text=self.search.text(),
-            ext=self.type_filter.exts(),
-            folder=None if key in (ALL_MODELS, FAVORITES) else key,
-            favorites=key == FAVORITES,
-            sort=self.sort.currentText(),
-            titles=self.models.use_titles,
-        )
         selected = self.details.row["path"] if self.details.row else None
         several = [r["path"] for r in self._selected_rows()]
+        top = self.models.row_at(self._items_view().indexAt(QPoint(20, 20))) if self._query_shown == self._query() else None
+        self._query_shown = self._query()
         self.models.set_rows(rows)
         self.showing.setVisible(key != NO_FOLDER)
         place = {ALL_MODELS: "All models", FAVORITES: "Favorites"}.get(key) or Path(key).name or key
@@ -1629,10 +1842,13 @@ class MainWindow(QMainWindow):
             elif key == NO_FOLDER:
                 self.empty.setText("Your Hoardling is guarding its hoard.\n\nChoose a folder on the left, or search,\nto see your 3D models.")
             elif self.scan_thread and self.scan_thread.isRunning():
-                self.empty.setText("Your Hoardling is gathering treasure…")
+                self.empty.setText("Your Hoardling is gathering treasure…\n\nModels appear here as they are found.")
             else:
                 self.empty.setText("Nothing in the hoard matches that.")
 
+        place = self.models._index_of.get(top["path"]) if top else None
+        if place and place < LAYOUT_BATCH:  # new models can have come before those being looked at
+            self._items_view().scrollTo(self.models.index(place, 0), QAbstractItemView.ScrollHint.PositionAtTop)
         several = [self.models._index_of[p] for p in several if p in self.models._index_of]
         index = self.models._index_of.get(selected, several[0] if several else None)
         if index is not None:
@@ -1644,16 +1860,47 @@ class MainWindow(QMainWindow):
             self.viewer.clear()
             self._update_model_actions()
 
+    def _update_activity(self):
+        """The bar above the status bar: what is going on, if anything is."""
+        scan, indexer = self.scan_thread, self.indexer
+        scanning = scan is not None and scan.isRunning()
+        looking = self._looking is not None and self._looking.isRunning()  # the import window
+        self.keep_awake.set(not self._closing and (scanning or looking or indexer.isRunning()))
+        if scanning:
+            self.activity.show_state(activity.scan_text(scan))
+        elif indexer.isRunning() and indexer.total:
+            self.activity.show_state(activity.index_text(indexer), indexer.done, indexer.total)
+        else:
+            self.activity.hide()
+            return
+        self.activity.setVisible(not self._previewing)
+
+    def _activity_summary(self):
+        lines = []
+        if self.scan_thread and self.scan_thread.isRunning():
+            lines.append(activity.scan_text(self.scan_thread))
+        if self.indexer.isRunning() and self.indexer.total:
+            lines.append(activity.index_text(self.indexer))
+        lines = lines or ["Nothing is going on right now."]
+        for folder, (when, models, docs, searched, unread, took) in self.scan_history.items():
+            line = (f"{Path(folder).name or folder}: {models:,} models and {docs:,} documents in {searched:,} folders, "
+                    f"scanned in {activity.duration(took)}, at {time.strftime('%H:%M', time.localtime(when))}")
+            lines.append(line + (f". {unread:,} folders couldn't be read" if unread else ""))
+        return lines
+
+    def show_activity(self):
+        if self.activity_dialog is None:
+            self.activity_dialog = activity.ActivityDialog(self.activity_log, self._activity_summary, self)
+        self.activity_dialog.show()  # beside the window, which can still be used
+        self.activity_dialog.raise_()
+
     def _update_status(self):
-        text = f"{self.library.count():,} in the hoard"
+        self._update_activity()
+        text = f"{self._model_count:,} in the hoard"
         if self._shown() != NO_FOLDER:
             text = f"{len(self.models.rows):,} shown · {text}"
-        if self.scan_thread and self.scan_thread.isRunning():
-            text += " · scanning…"
         if self.thumbs.pending_count():
             text += f" · rendering {self.thumbs.pending_count()} previews"
-        if self.indexer.isRunning() and self.indexer.total:
-            text += f" · indexing {self.indexer.done:,} of {self.indexer.total:,}"
         if self.unavailable:
             n = len(self.unavailable)
             text += f" · {n} folder{'s' if n > 1 else ''} not connected"
@@ -1747,6 +1994,7 @@ class MainWindow(QMainWindow):
         if on:
             if self._shown() == NO_FOLDER:
                 self._show_in_sidebar(ALL_MODELS)  # something to step through
+                self.refresh()
             if self.details.row is None and self.models.rows:
                 self._items_view().setCurrentIndex(self.models.index(0, 0))
             self._state_before_preview = (self.windowState(), self.main_split.saveState(), self.right_split.saveState())
@@ -1776,11 +2024,15 @@ class MainWindow(QMainWindow):
     def _on_sort_menu(self):
         # Choosing from the Sort menu replaces any column sort picked in the list view.
         self.list.header().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
-        self.refresh()
+        self.refresh_soon()
 
     def _on_thumbnail(self, path, stats):
         if stats:
+            before = self.library.conn.total_changes
             self.library.update(path, **stats)
+            if self._search:
+                self._stats_changes += self.library.conn.total_changes - before
+                self._found_stats[path] = stats
             self.models.refresh_path(path, **stats)
             if self.details.row and self.details.row["path"] == path:
                 self.details.show_row(self.details.row)
@@ -1859,6 +2111,13 @@ class MainWindow(QMainWindow):
         menu.addAction(self.details.reveal.text(), lambda: desktop.reveal(row["path"]))
         menu.addAction("Remove from favorites" if row["favorite"] else "★ Add to favorites", lambda: self._toggle_favorite(row))
         menu.addAction("Regenerate preview", lambda: self._regenerate(row))
+        inside = [str(p) for p in Path(row["path"]).parents if str(p).startswith(os.path.join(row["folder"], ""))]
+        if inside:
+            menu.addSeparator()
+            ignore = menu.addMenu("Ignore a folder it is in")
+            for path in reversed(inside):  # the outermost first
+                name = os.path.relpath(path, row["folder"]).replace("&", "&&")
+                ignore.addAction(name, lambda p=path: self.ignore_folder(row["folder"], p))
         menu.exec(view.viewport().mapToGlobal(pos))
 
     def _toggle_favorite(self, row):
@@ -1876,6 +2135,9 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction(self.details.reveal.text(), lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
         menu.addAction("Rescan this folder", lambda: self.rescan([folder]))
+        types = menu.addAction("Choose file types…", lambda: self.choose_types(folder))
+        types.setEnabled(folder not in self.unavailable)
+        menu.addAction("Ignored folders…", lambda: self.edit_ignored(folder))
         menu.addAction("Remove from library (files are not deleted)", lambda: self._remove_folder(folder))
         menu.exec(self.sidebar.viewport().mapToGlobal(pos))
 
@@ -1885,7 +2147,7 @@ class MainWindow(QMainWindow):
     def remove_folders(self, folders):
         self.library.remove_folders(folders)
         self._reload_sidebar()
-        self.refresh()
+        self.refresh_soon()
 
     # ---- drag & drop folders ----
 
@@ -1895,10 +2157,9 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, event):
         folders = [u.toLocalFile() for u in event.mimeData().urls() if Path(u.toLocalFile()).is_dir()]
-        if len(folders) > 1 and self._shown() == NO_FOLDER:
-            self._show_in_sidebar(ALL_MODELS)  # rather than just the first of them
-        for folder in folders:
-            self.add_folder(folder)
+        event.acceptProposedAction()
+        if folders:  # once the drop is over, or the other program would wait for the answer
+            QTimer.singleShot(0, lambda: self.import_folders(folders))
 
     def closeEvent(self, event):
         self._closing = True
@@ -1909,8 +2170,14 @@ class MainWindow(QMainWindow):
         self.set_preview(False)
         QSettings().setValue("geometry", self.saveGeometry())
         QSettings().setValue("list_header", self.list.header().saveState())
-        if self.scan_thread:
-            self.scan_thread.wait(2000)
+        self.keep_awake.set(False)
+        self.hide()  # what follows can take a few seconds
+        self.thumbs.pool.clear()  # the previews still to be made; there can be hundreds
+        for thread in filter(None, (self._search_running, self.scan_thread)):
+            thread.requestInterruption()
+            if not thread.wait(3000):
+                thread.terminate()  # stuck on a dead network share; found in the next scan
+                thread.wait()
         self.thumbs.pool.waitForDone(3000)
         self.indexer.wait(5000)
         if self._availability_thread and not self._availability_thread.wait(2000):
@@ -1938,4 +2205,11 @@ def main():
     QSettings().sync()
     window = MainWindow()
     window.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    # Everything is saved now. Leave at once: a normal exit waits for files that are still being read, which can take
+    # long on a network drive.
+    window.library.conn.close()
+    QSettings().sync()
+    sys.stdout and sys.stdout.flush()
+    sys.stderr and sys.stderr.flush()
+    os._exit(code)

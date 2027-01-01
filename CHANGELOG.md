@@ -12,6 +12,17 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 - Add a tag manager, tagging of several models, a backup history and a file type filter
   ([#3](https://github.com/irishukulele/Hoardling3D/pull/3),
   [`2ddc842`](https://github.com/irishukulele/Hoardling3D/commit/2ddc842c8cb7b5c8c92dffe06a0fa3566b934db8))
+- Add a tag manager: rename, merge or delete a tag across the whole library, or show the models that have it
+- Keep the tags of files that were moved or renamed, and put them back with **Relink…** under Missing Files
+- Tag or favorite several models at once
+- Find models with exactly one tag by searching for `tag:PETG` or `tag:"two words"`
+- Keep a history of backups, three a day for the last three days you used the app, and restore from a dated
+  list
+- Copy backups to a second location, if you choose one in Settings
+- Offer to recover from a backup at startup if the library file is damaged
+- Open to the dragon until you choose a folder or search, and go back to it with **No folder selected**
+- Show several file types at once with check boxes, and say above the models what is being shown
+- Explain the buttons on hover, and optionally show a model's details on hover
 
 
 ## v0.3.0 (2026-12-31)

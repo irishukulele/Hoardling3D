@@ -70,7 +70,7 @@ def _pybgcode():
             import pybgcode
     except ImportError as e:
         raise GcodeError(
-            "Binary G-code needs Prusa's libbgcode, which isn't installed.\n"
+            "Binary G-code needs Prusa's libbgcode, which the downloads don't include.\n"
             "See “Binary G-code” in the README."
         ) from e
     return pybgcode

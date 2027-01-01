@@ -1,6 +1,7 @@
 """Interactive 3D viewer panel (VTK via pyvista)."""
 
 import os
+import sys
 
 os.environ.setdefault("QT_API", "pyside6")
 
@@ -11,6 +12,17 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QStackedLayout, 
 from hoardling.loader import load_mesh
 
 MODEL_COLOR = "#dea840"
+
+
+def _check_graphics():
+    """On Windows without a graphics driver, such as over some remote connections, VTK would crash the whole app."""
+    if sys.platform == "win32":
+        import vtkmodules.vtkRenderingOpenGL2  # noqa: F401
+        from vtkmodules.vtkRenderingCore import vtkRenderWindow
+
+        window = vtkRenderWindow()  # a kind that draws to memory instead, if this computer can't draw to a window
+        if not (window.IsA("vtkWin32OpenGLRenderWindow") and window.SupportsOpenGL()):
+            raise RuntimeError("it needs a graphics driver with OpenGL 3.2, which this computer doesn't have right now.")
 
 
 class _Signals(QObject):
@@ -48,6 +60,7 @@ class ModelViewer(QWidget):
 
         self.plotter = None
         try:
+            _check_graphics()
             from pyvistaqt import QtInteractor
 
             self.plotter = QtInteractor(self)
@@ -125,5 +138,6 @@ class ModelViewer(QWidget):
             self.plotter.view_yz()
 
     def shutdown(self):
+        self._pool.clear()
         if self.plotter is not None:
             self.plotter.close()

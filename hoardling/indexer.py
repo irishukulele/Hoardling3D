@@ -17,9 +17,11 @@ import html
 import io
 import json
 import re
+import os
 import sqlite3
 import struct
 import threading
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -46,6 +48,19 @@ _TAG = re.compile(r"<[^>]+>")
 _SCRIPT = re.compile(r"<(script|style)\b.*?</\1>", re.S | re.I)
 _CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 _WORDS = re.compile(r"\w+")
+
+
+class Unreachable(Exception):
+    """The file can't be opened now, e.g. because its drive was disconnected. That says nothing about what is in it."""
+
+
+def can_read(path):
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+        return True
+    except OSError:
+        return False
 
 
 def _clean(text, limit):
@@ -103,7 +118,7 @@ def doc_text_from_bytes(data, ext):
 
 
 def doc_text(path):
-    """Searchable text of a document file; empty if it cannot be read."""
+    """Searchable text of a document file; empty if it makes no sense. Raises Unreachable if it can't be opened."""
     ext = Path(path).suffix.lower()
     try:
         if ext == ".pdf":
@@ -111,7 +126,9 @@ def doc_text(path):
         else:
             with open(path, "rb") as f:
                 text = doc_text_from_bytes(f.read(MAX_TEXT_BYTES), ext)
-    except Exception:
+    except Exception as e:
+        if not can_read(path):
+            raise Unreachable(path) from e
         return ""
     return _clean(text, MAX_DOC_TEXT)
 
@@ -290,13 +307,16 @@ _META_READERS = {
 
 def model_meta(path, ext):
     """(searchable text, title) embedded in a model file. The title is the model's own name, when
-    the file has one worth showing; both are empty if there is nothing or it cannot be read."""
+    the file has one worth showing; both are empty if there is nothing or it makes no sense.
+    Raises Unreachable if the file can't be opened."""
     reader = _META_READERS.get(ext)
     if reader is None:
         return "", ""
     try:
         found = reader(path)
-    except Exception:
+    except Exception as e:
+        if not can_read(path):
+            raise Unreachable(path) from e
         return "", ""
     text, title = found if isinstance(found, tuple) else (found, "")
     return _clean(text, MAX_META_TEXT), title
@@ -308,13 +328,17 @@ def model_meta(path, ext):
 class IndexThread(QThread):
     """Reads pending models and documents and writes their text to the search index."""
 
-    batchSaved = Signal()
+    batchSaved = Signal(bool)  # whether any of the files had a name of its own inside
 
     def __init__(self, db_path, parent=None):
         super().__init__(parent)
         self.db_path = str(db_path)
         self.done = 0
         self.total = 0
+        self.current = ""  # the file being read
+        self.started = 0.0
+        self.log = lambda what, file: None
+        self.skipped = set()  # (kind, id) of files that couldn't be reached the last time it ran; they stay pending
         self._stop = False
 
     def stop(self):
@@ -322,25 +346,53 @@ class IndexThread(QThread):
 
     def run(self):
         self._stop = False
+        self.skipped = set()
         conn = sqlite3.connect(self.db_path, timeout=30)
         try:
             with ThreadPoolExecutor(max_workers=WORKERS) as pool:
                 while not self._stop:
-                    tasks = self._pending(conn)
+                    tasks = [t for t in self._pending(conn) if t[:2] not in self.skipped]
                     if not tasks:
                         break
+                    self.started = time.time()
                     self.done, self.total = 0, len(tasks)
-                    for start in range(0, len(tasks), BATCH):
-                        if self._stop:
-                            break
-                        batch = tasks[start : start + BATCH]
-                        results = list(pool.map(_extract, batch))
-                        self._save(conn, batch, results)
-                        self.done += len(batch)
-                        self.batchSaved.emit()
+                    while tasks and not self._stop:
+                        batch, tasks = tasks[:BATCH], tasks[BATCH:]
+                        results = list(pool.map(self._read, batch))
+                        read = [(t, r) for t, r in zip(batch, results) if r is not None]
+                        if len(read) < len(batch):
+                            self.skipped.update(t[:2] for t, r in zip(batch, results) if r is None)
+                            tasks = self._without_gone(conn, tasks)
+                        if read:
+                            self._save(conn, *zip(*read))
+                            self.batchSaved.emit(any(t[0] == "model" and r[1] for t, r in read))
         finally:
             conn.close()
             self.done = self.total = 0
+
+    def _read(self, task):
+        self.current = task[2]
+        try:
+            result = _extract(task)
+        except Unreachable:
+            result = None
+        self.done += 1
+        self.log("Read for search" if result is not None else "Couldn't be reached", task[2])
+        return result
+
+    def _without_gone(self, conn, tasks):
+        """Leave out the files in library folders that are gone, rather than waiting for each of them to fail."""
+        gone = []
+        for (folder,) in conn.execute("SELECT path FROM folders").fetchall():
+            try:
+                os.listdir(folder)
+            except OSError:
+                gone.append(os.path.join(folder, ""))
+        left = [t for t in tasks if not t[2].startswith(tuple(gone))]
+        if len(left) < len(tasks):
+            self.skipped.update({t[:2] for t in tasks} - {t[:2] for t in left})
+            self.total -= len(tasks) - len(left)
+        return left
 
     @staticmethod
     def _pending(conn):
