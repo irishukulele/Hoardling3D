@@ -5,6 +5,15 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 
 <!-- version list -->
 
+## v0.5.1 (2027-01-01)
+
+### Bug Fixes
+
+- Publish each release with its installers
+  ([#6](https://github.com/irishukulele/Hoardling3D/pull/6),
+  [`d75db4f`](https://github.com/irishukulele/Hoardling3D/commit/d75db4f2a80d652c9c74e5cbb05b2ee7168036c8))
+
+
 ## v0.5.0 (2027-01-01)
 
 ### Features
