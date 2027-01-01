@@ -12,9 +12,8 @@ from hoardling import __version__  # noqa: E402
 datas = [(str(REPO / "hoardling" / "resources"), "hoardling/resources"), (os.environ["HOARDLING_LICENSES"], "licenses")]
 binaries = []
 hidden = collect_submodules("hoardling") + ["PySide6.QtTest"]  # QtTest: for the smoke test
-# Packages that load parts of themselves by name, or while running, which PyInstaller can't see. libbgcode
-# (pybgcode) stays a separate, replaceable file, like all the others.
-for package in ("pybgcode", "pypdfium2", "pypdfium2_raw", "pyvista", "pyvistaqt", "trimesh", "fast_simplification"):
+# Packages that load parts of themselves by name, or while running, which PyInstaller can't see.
+for package in ("pypdfium2", "pypdfium2_raw", "pyvista", "pyvistaqt", "trimesh", "fast_simplification"):
     d, b, h = collect_all(package)
     datas, binaries, hidden = datas + d, binaries + b, hidden + h
 hidden += ["OCP.Bnd", "OCP.BRep", "OCP.BRepBndLib", "OCP.BRepMesh", "OCP.IFSelect", "OCP.STEPControl", "OCP.TopAbs", "OCP.TopExp",
@@ -32,7 +31,8 @@ for script in ("start", "check"):
         datas=datas,
         binaries=binaries,
         hiddenimports=hidden,
-        excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtQml", "PySide6.QtQuick",
+        # pybgcode is Prusa's libbgcode. Its license, the AGPL, may not allow passing it on as part of this app.
+        excludes=["pybgcode", "tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtQml", "PySide6.QtQuick",
                   "PyQt5", "PyQt6", "PySide2", "IPython", "pytest"],
     )
 

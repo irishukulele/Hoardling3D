@@ -34,7 +34,7 @@ A desktop app to organize, browse, find and view your 3D printing files.
 
 - **Sliced files**: G-code shows the slicer's own preview picture, and its printer, print time, filament and layer height in the details panel and in search. The 3D viewer shows the printed lines; dimensions appear once you've opened the file there.
 
-Supported formats: STL, 3MF, OBJ, STEP/STP, PLY, OFF, GLB/GLTF, G-code (`.gcode`) and Prusa's binary G-code (`.bgcode`, see [below](#binary-g-code)).
+Supported formats: STL, 3MF, OBJ, STEP/STP, PLY, OFF, GLB/GLTF, G-code (`.gcode`) and Prusa's binary G-code (`.bgcode`, only when run from the source code, see [below](#binary-g-code)).
 
 ![The list view, showing only STL and G-code files, with a sliced vase and its print time and filament](docs/images/gcode.png)
 
@@ -110,7 +110,7 @@ Double-click **`setup.bat`** once. It creates `.venv`, installs the packages and
 
 ### Binary G-code
 
-`.bgcode` files are read with Prusa's [libbgcode](https://github.com/prusa3d/libbgcode). The downloads include it. From the source code, setup compiles it, which needs git and a C++ compiler: Xcode's command line tools on a Mac (`xcode-select --install`), Visual Studio Build Tools with "Desktop development with C++" on Windows, or `build-essential` on Ubuntu. If that doesn't work, setup carries on and only `.bgcode` files won't open. Run setup again once you have a compiler.
+`.bgcode` files are read with Prusa's [libbgcode](https://github.com/prusa3d/libbgcode). The downloads don't include it because of its license, so they list `.bgcode` files but can't show what's in them. To open them, [run Hoardling3D from the source code](#running-it-from-the-source-code): setup compiles libbgcode, which needs git and a C++ compiler: Xcode's command line tools on a Mac (`xcode-select --install`), Visual Studio Build Tools with "Desktop development with C++" on Windows, or `build-essential` on Ubuntu. If that doesn't work, setup carries on and only `.bgcode` files won't open. Run setup again once you have a compiler.
 
 libbgcode has its own license (AGPL-3.0) and isn't covered by Hoardling3D's; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
@@ -183,7 +183,7 @@ In plain words (the [license](LICENSE.md) is what counts):
 - **You can** change the code, build your own copy, and share your changes, as long as the license and copyright notice go with them.
 - **You can't** use it to compete with Hoardling3D: no selling it, rebranding it, or making a rival file organizer from it, free or paid.
 
-The license covers Hoardling3D's own code, not the libraries it uses. In particular, **Prusa's libbgcode is not included in this license**: it is Prusa Research's, under the AGPL-3.0, whether it came with the download or was installed by setup. See [THIRD_PARTY.md](THIRD_PARTY.md).
+The license covers Hoardling3D's own code, not the libraries it uses. In particular, **Prusa's libbgcode is not included in this license**: it is Prusa Research's, under the AGPL-3.0. The downloads don't include it; only setup from the source code installs it. See [THIRD_PARTY.md](THIRD_PARTY.md).
 
 Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms? Open an issue.
 

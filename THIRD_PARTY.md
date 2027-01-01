@@ -1,12 +1,12 @@
 # Third-party software
 
-Hoardling3D's [license](LICENSE.md) covers Hoardling3D's own code. **It does not cover the software listed here**, which belongs to its authors and comes under their licenses. None of it is included in this repository: setup downloads it from its publishers. The [ready-made downloads](README.md#download) (the Mac, Windows and Linux installers) do include it, unmodified, with each package's license in the `licenses` folder inside the app.
+Hoardling3D's [license](LICENSE.md) covers Hoardling3D's own code. **It does not cover the software listed here**, which belongs to its authors and comes under their licenses. None of it is included in this repository: setup downloads it from its publishers. The [ready-made downloads](README.md#download) (the Mac, Windows and Linux installers) do include it, except libbgcode, unmodified and with each package's license in the `licenses` folder inside the app.
 
 ## libbgcode
 
 [libbgcode](https://github.com/prusa3d/libbgcode), with its Python module `pybgcode`, is by Prusa Research and is licensed under the [GNU Affero General Public License v3.0](https://github.com/prusa3d/libbgcode/blob/main/LICENSE). Hoardling3D uses it, unmodified, to read binary G-code (`.bgcode`). It is **not** part of Hoardling3D and is **not** covered by the PolyForm Shield License.
 
-Its source code, in exactly the version used, is at the commit named in [requirements-bgcode.txt](requirements-bgcode.txt), and [tools/installer](tools/installer) has everything used to pack it. In the downloads it is a file of its own (`_bgcode…`, in the `pybgcode` folder), so it can be replaced or removed.
+The ready-made downloads don't include it, so they can't open `.bgcode` files. Only setup from the source code installs it, from Prusa's repository, at the commit named in [requirements-bgcode.txt](requirements-bgcode.txt).
 
 Hoardling3D works without it. To remove it from a copy set up from the source code: `.venv/bin/python -m pip uninstall pybgcode` (Windows: `.venv\Scripts\python -m pip uninstall pybgcode`).
 

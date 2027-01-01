@@ -3,8 +3,8 @@
     .venv/bin/python -m pip install -r tools/installer/requirements.txt
     .venv/bin/python tools/installer/build.py [--skip-test]
 
-It packs the app with Python and every package it uses, including Prusa's libbgcode, runs the smoke test with the
-packed copies, and puts the result in dist/. It can only make the one for the computer it runs on; GitHub makes all
+It packs the app with Python and every package it uses, except Prusa's libbgcode (see THIRD_PARTY.md), runs the smoke
+test with the packed copies, and puts the result in dist/. It can only make the one for the computer it runs on; GitHub makes all
 of them for each release (.github/workflows/installers.yml).
 
 Needs: Inno Setup 6 on Windows; mksquashfs (squashfs-tools) on Linux.
@@ -50,6 +50,8 @@ def collect_licenses(folder):
             shutil.copy(place, folder / "Python.txt")
             break
     for package in importlib.metadata.distributions():
+        if package.metadata["Name"] == "pybgcode":  # left out: see hoardling.spec
+            continue
         name = f"{package.metadata['Name']}-{package.version}"
         for file in package.files or []:
             if ".dist-info" in str(file) and any(w in file.name.upper() for w in ("LICENSE", "LICENCE", "COPYING", "NOTICE")):
@@ -57,8 +59,6 @@ def collect_licenses(folder):
                 if source.is_file():
                     (folder / name).mkdir(exist_ok=True)
                     shutil.copy(source, folder / name / source.name)
-    if not list(folder.glob("pybgcode-*/LICENSE*")):
-        sys.exit("libbgcode's license wasn't found: is requirements-bgcode.txt installed?")
 
 
 def pack():
@@ -74,6 +74,8 @@ def pack():
         environment["HOARDLING_ICNS"] = str(BUILD / "Hoardling3D.icns")
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--distpath", BUILD / "packed", "--workpath", BUILD / "work",
         HERE / "hoardling.spec", env=environment)
+    if left := list((BUILD / "packed").rglob("*bgcode*")):
+        sys.exit(f"libbgcode shouldn't be in the downloads: {left}")
     if sys.platform == "darwin":
         app = BUILD / "packed" / "Hoardling3D.app"
         return app, app / "Contents" / "MacOS"

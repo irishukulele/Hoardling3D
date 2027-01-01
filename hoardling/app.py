@@ -87,7 +87,7 @@ from PySide6.QtWidgets import (
 )
 
 from hoardling import __version__, activity, backups, desktop, feedback, importing, settings, tags
-from hoardling.gcode import GCODE_EXTS
+from hoardling.gcode import GCODE_EXTS, bgcode_available
 from hoardling.indexer import IndexThread
 from hoardling.library import SORTS, AvailabilityThread, CopyBackupsThread, Library, ScanThread, SearchThread, normalize_folder, split_tags
 from hoardling.loader import mesh_stats
@@ -1470,8 +1470,9 @@ class MainWindow(QMainWindow):
                     "<p>Organize, browse, find and view your 3D printing files.</p>"
                     "<p>Copyright © 2026 Jim Callahan.<br>Licensed under the "
                     f'<a href="{feedback.REPO_URL}/blob/main/LICENSE.md">PolyForm Shield License 1.0.0</a>.</p>'
-                    "<p>Binary G-code is read with Prusa's libbgcode, which has its own license (AGPL-3.0): "
-                    f'<a href="{feedback.REPO_URL}/blob/main/THIRD_PARTY.md">third-party software</a>.</p>')
+                    + ("<p>Binary G-code is read with Prusa's libbgcode, which has its own license (AGPL-3.0): "
+                       if bgcode_available() else "<p>It uses other people's work, under their own licenses: ")
+                    + f'<a href="{feedback.REPO_URL}/blob/main/THIRD_PARTY.md">third-party software</a>.</p>')
         box.exec()
 
     def _build_status(self):

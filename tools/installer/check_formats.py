@@ -31,8 +31,12 @@ with tempfile.TemporaryDirectory() as folder:
         assert np.allclose(np.sort(np.ptp(verts, axis=0)), (10, 20, 30), atol=0.01) and len(faces) >= 12, file
         print(f"{file.suffix}: ok")
 
-assert gcode.bgcode_available() and gcode._pybgcode().version(), "libbgcode is missing"
-print(".bgcode: ok")
+assert not gcode.bgcode_available(), "libbgcode shouldn't be in the downloads"
+try:
+    gcode._pybgcode()
+    raise AssertionError("libbgcode shouldn't be in the downloads")
+except gcode.GcodeError:
+    print(".bgcode: left out, as it should be")
 
 import pypdfium2  # noqa: E402
 
