@@ -426,6 +426,11 @@ def check_backups(root):
     # A damaged library: quitting leaves it alone, recovering starts a new one from a backup and keeps the old file.
     want = lib._state()["marks"]
     lib.save_history("App opened")
+    newest = lib._history_files()[-1]  # named by the second: also first when the last change was in that same second
+    second = time.mktime(time.strptime(newest.name, library_module.HISTORY_NAME))
+    os.utime(lib.backup_path, (second + 0.3, second + 0.3))
+    os.utime(newest, (second + 0.6, second + 0.6))
+    assert lib.backups()[0]["path"] == newest, [(b["path"].name, b["when"]) for b in lib.backups()]
     db = lib.db_path
     lib.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     lib.conn.close()

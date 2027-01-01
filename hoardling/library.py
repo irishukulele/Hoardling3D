@@ -246,7 +246,8 @@ def describe_backups(files, now):
         state["restored"], state["cleared"] = _compare(state["marks"], now["marks"])
         state["folders_missing"] = [f for f in state["folders"] if f not in now["folders"]]
         found.append(state)
-    return sorted(found, key=lambda b: b["when"], reverse=True)
+    # Names in the history are only to the second, so within one, go by when the files were written.
+    return sorted(found, key=lambda b: (int(b["when"]), b["path"].stat().st_mtime), reverse=True)
 
 
 def is_damaged(db_path, thorough=False):
