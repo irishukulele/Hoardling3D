@@ -560,7 +560,7 @@ def check_tag_manager(w, drive, root):
         moved.parent.mkdir()
         shutil.move(gear, moved)  # keeps its size and date
         w.rescan()
-        assert settle(lambda: lib.missing_paths() == [gear]), lib.missing_paths()
+        assert settle(lambda: lib.missing_paths() == [gear] and not w.scan_thread.isRunning()), lib.missing_paths()
         w._update_status()
         assert "1 tagged file missing" in w.status_label.text(), w.status_label.text()
         dialog.reload()
@@ -574,7 +574,9 @@ def check_tag_manager(w, drive, root):
         away = outside / "sun_gear.stl"
         shutil.move(moved, away)
         w.rescan()
-        assert settle(lambda: lib.missing_paths() == [str(moved)] and dialog.missing.topLevelItemCount() == 1)
+        assert settle(
+            lambda: lib.missing_paths() == [str(moved)] and dialog.missing.topLevelItemCount() == 1 and not w.scan_thread.isRunning()
+        )
         assert dialog.missing.topLevelItem(0).text(2) == "Not found"
         QFileDialog.getOpenFileName = lambda *args: (str(away), "")
         QMessageBox.question = lambda *args: asked.append(args[2]) or QMessageBox.StandardButton.Cancel
