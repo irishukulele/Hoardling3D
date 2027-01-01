@@ -69,7 +69,11 @@ def settle(cond, ms=10_000):
     for _ in range(ms // 100):
         wait(100)
         if cond():
-            return True
+            # A thread can have ended without the window having heard of it, and started what comes next. So let it
+            # hear, and look again.
+            QApplication.processEvents()
+            if cond():
+                return True
     return False
 
 

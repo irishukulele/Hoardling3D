@@ -1,6 +1,6 @@
 # Makes the downloads (Mac .dmg, Windows setup .exe, Linux .AppImage) with tools/installer/build.py, which also tests
-# them. For a release, they are added to it: see release.yml. In a pull request that changes how they are made, and
-# when run by hand from the Actions tab, they are only kept with the run, under Artifacts.
+# them. For a release, it then publishes that with them in it: see release.yml. In a pull request that changes how they
+# are made, and when run by hand from the Actions tab, they are only kept with the run, under Artifacts.
 name: Installers
 
 on:
@@ -8,6 +8,10 @@ on:
     inputs:
       tag:
         description: The release to make them for, e.g. v0.5.0
+        required: true
+        type: string
+      notes:
+        description: What the release says about itself
         required: true
         type: string
   pull_request:
@@ -136,8 +140,10 @@ jobs:
           compression-level: 0 # already compressed
 
   publish:
-    name: Add them to the release
-    if: ${{ !cancelled() && inputs.tag != '' }} # those that were made, even if one wasn't
+    name: Publish the release
+    # Only with all of them: nothing can be added to a release once it is published ("immutable releases" in the
+    # repository's settings). If one fails, use "Re-run failed jobs" in the Actions tab.
+    if: ${{ inputs.tag != '' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -147,11 +153,13 @@ jobs:
         with:
           path: files
           merge-multiple: true
-      - name: Upload
+      - name: Publish it with its files
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          NOTES: ${{ inputs.notes }}
         run: |
           cd files
           sha256sum -- * > SHA256SUMS.txt
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber -- *
+          # gh keeps it a draft until every file is there, and only then publishes it.
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "$NOTES" -- *
