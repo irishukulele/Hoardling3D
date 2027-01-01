@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
@@ -22,6 +23,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY);
 -- Types of file to take from a folder, or not, where that differs from SUPPORTED_EXTS.
 CREATE TABLE IF NOT EXISTS folder_types (folder TEXT, ext TEXT, take INTEGER NOT NULL, PRIMARY KEY (folder, ext));
+-- Folders inside a library folder that are left out.
+CREATE TABLE IF NOT EXISTS ignored (folder TEXT, path TEXT, PRIMARY KEY (folder, path));
 CREATE TABLE IF NOT EXISTS models (
     id INTEGER PRIMARY KEY,
     path TEXT UNIQUE NOT NULL,
@@ -500,6 +503,39 @@ class Library:
                 [(folder, ext, take) for ext, take in types.items() if take != (ext in SUPPORTED_EXTS)],
             )
 
+    def ignored(self, folder):
+        """The folders inside this library folder that are left out."""
+        return [path for (path,) in self.conn.execute("SELECT path FROM ignored WHERE folder = ? ORDER BY path", (folder,))]
+
+    def set_ignored(self, folder, paths):
+        """The next scan takes out what is in them, or finds it again. Tags are kept, as for any file that is gone."""
+        with self.conn:
+            self.conn.execute("DELETE FROM ignored WHERE folder = ?", (folder,))
+            self.conn.executemany("INSERT OR IGNORE INTO ignored(folder, path) VALUES (?, ?)", [(folder, p) for p in paths])
+
+    def models_below(self, folder):
+        """{directory: number of models in and below it}, for the directories in a library folder that have any."""
+        direct, below = Counter(), Counter()
+        for (path,) in self.conn.execute("SELECT path FROM models WHERE folder = ?", (folder,)):
+            direct[os.path.dirname(path)] += 1
+        for d, count in direct.items():
+            while len(d) > len(folder):
+                below[d] += count
+                d = os.path.dirname(d)
+        return below
+
+    def take_out_ignored(self, folder, stopped=lambda: False, pause=0):
+        """Returns whether there was anything."""
+        out = _under_any(self.ignored(folder))
+        kept, some_out = [], False
+        for table in ("models", "docs"):
+            rows = [tuple(r) for r in self.conn.execute(f"SELECT path, size, mtime FROM {table} WHERE folder = ?", (folder,))]
+            kept.append([r for r in rows if not out(r[0])])
+            some_out = some_out or len(kept[-1]) < len(rows)
+        if some_out:
+            self.sync_folder(folder, *kept, stopped=stopped, pause=pause)
+        return some_out
+
     def remove_folders(self, paths):
         """Remove library folders, with their models' tags. One backup covers them all, so Restore brings all back."""
         self.backup("Before removing a folder")
@@ -509,6 +545,7 @@ class Library:
                 self.conn.execute("DELETE FROM models WHERE folder = ?", (path,))
                 self.conn.execute("DELETE FROM docs WHERE folder = ?", (path,))
                 self.conn.execute("DELETE FROM folder_types WHERE folder = ?", (path,))
+                self.conn.execute("DELETE FROM ignored WHERE folder = ?", (path,))
             removed, kept = _under_any(paths), _under_any(self.folders())
             self.conn.executemany(
                 "DELETE FROM pending_restore WHERE path = ?",
@@ -905,9 +942,26 @@ def _under_models(docs, folder, model_dirs):
     return [doc for doc in docs if os.path.dirname(doc[0]) in above]
 
 
-def _list_directory(path, exts=SUPPORTED_EXTS, every=False):
+def _skipped(entry):
+    """Whether a scan stays out of this directory: links, what NASes and Windows keep for themselves, and Mac apps."""
+    name = entry.name.lower()
+    if name.startswith(".") or name in SYSTEM_FOLDERS or entry.is_symlink():
+        return True
+    return name.endswith(".app") and os.path.isdir(os.path.join(entry.path, "Contents"))
+
+
+def subfolders(path):
+    """The directories directly in this one that a scan would look in, or None if it can't be read."""
+    try:
+        with os.scandir(path) as entries:
+            return [e.path for e in entries if e.is_dir() and not _skipped(e)]
+    except OSError:
+        return None
+
+
+def _list_directory(path, exts=SUPPORTED_EXTS, every=False, ignored=()):
     """(directories, models, documents, unreadable) directly in this one. Models are files of the types in exts, or with
-    `every`, all files."""
+    `every`, all files. Leaves out the directories in `ignored`, and the insides of Mac apps."""
     dirs, models, docs, unreadable = [], [], [], []
     try:
         with os.scandir(path) as listing:
@@ -922,7 +976,7 @@ def _list_directory(path, exts=SUPPORTED_EXTS, every=False):
         except OSError:
             is_dir = False
         if is_dir:
-            if entry.name.lower() not in SYSTEM_FOLDERS and not entry.is_symlink():
+            if entry.path not in ignored and not _skipped(entry):
                 dirs.append(entry.path)
             continue
         ext = os.path.splitext(entry.name)[1].lower()
@@ -942,11 +996,12 @@ def _list_directory(path, exts=SUPPORTED_EXTS, every=False):
     return dirs, models, docs, unreadable
 
 
-def scan_folder(folder, stopped=lambda: False, listed=lambda path, models, docs, unreadable: None, **which):
+def scan_folder(folder, stopped=lambda: False, listed=lambda path, models, docs, unreadable: None,
+                skip=lambda path: False, **which):
     """Model files and documents under folder, as lists of (path, size, mtime), plus the directories that
     could not be read. Skips hidden files and folders. Raises FolderUnavailable if the folder itself is
     missing, unreadable or empty, or disappears during the scan. Calls listed() after each directory.
-    `which` files to look for: see _list_directory."""
+    Stays out of directories for which skip() is true. `which` files to look for: see _list_directory."""
     if not folder_available(folder):
         raise FolderUnavailable(folder)
     models, docs, unreadable = [], [], []
@@ -954,7 +1009,7 @@ def scan_folder(folder, stopped=lambda: False, listed=lambda path, models, docs,
 
     def work():
         while (path := to_do.get()) is not None:
-            results.put((path, _list_directory(path, **which)))
+            results.put((path, None if skip(path) else _list_directory(path, **which)))
 
     # Daemon threads, so that one waiting for a dead network share can't keep the app from closing.
     for _ in range(LISTERS):
@@ -966,9 +1021,13 @@ def scan_folder(folder, stopped=lambda: False, listed=lambda path, models, docs,
             if stopped():
                 raise ScanStopped
             try:
-                path, (dirs, some_models, some_docs, failed) = results.get(timeout=0.2)
+                path, listing = results.get(timeout=0.2)
             except queue.Empty:
                 continue
+            if listing is None:
+                waiting -= 1
+                continue
+            dirs, some_models, some_docs, failed = listing
             for d in dirs:
                 to_do.put(d)
             waiting += len(dirs) - 1
@@ -1031,6 +1090,9 @@ class ScanThread(QThread):
 
     def _scan(self, library, folder):
         found, found_docs, model_dirs = [], [], set()  # not saved yet, and the directories with models
+        ignored = library.ignored(folder)
+        if ignored and library.take_out_ignored(folder, self.isInterruptionRequested, 0.01):
+            self.foundSome.emit(folder)
         types = library.folder_types(folder)
         exts = {e for e in SUPPORTED_EXTS if types.get(e, True)} | {e for e, take in types.items() if take}
         saved, wait, cannot_read = time.monotonic(), SAVE_EVERY, 0
@@ -1061,11 +1123,12 @@ class ScanThread(QThread):
 
         if folder in self.found:
             files, unreadable = self.found.pop(folder)
-            by_ext = [(f, os.path.splitext(f[0])[1].lower()) for f in files]
+            out = _under_any(ignored)
+            by_ext = [(f, os.path.splitext(f[0])[1].lower()) for f in files if not out(f[0])]
             models, docs = [f for f, ext in by_ext if ext in exts], [f for f, ext in by_ext if ext in DOC_EXTS]
             self.models, self.searched = len(models), len({os.path.dirname(f[0]) for f in files})
         else:
-            models, docs, unreadable = scan_folder(folder, self.isInterruptionRequested, listed, exts=exts)
+            models, docs, unreadable = scan_folder(folder, self.isInterruptionRequested, listed, exts=exts, ignored=ignored)
         # What is in directories that couldn't be read isn't known, so documents above those are kept as well.
         docs = _under_models(docs, folder, {os.path.dirname(m[0]) for m in models} | set(unreadable))
         result = models, docs, unreadable

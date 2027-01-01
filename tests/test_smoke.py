@@ -716,6 +716,20 @@ def run(root):
     label.copy()
     assert QApplication.clipboard().text() == label.text() == "a_long_name_" * 20
     assert app_module.breakable("part_0.4n_PLA") == "part_\u200b0.4n_\u200bPLA"
+    # The highlight of a selected model covers the lines its name takes, not the empty ones below.
+    mode = w.view_mode
+    w.set_view_mode("medium")
+    wait(100)
+    w.grid.scrollTo(w.grid.currentIndex())
+    wait(100)
+    cell, line = w.grid.visualRect(w.grid.currentIndex()), w.grid.fontMetrics().lineSpacing()
+    picture = w.grid.viewport().grab().toImage()
+    scale = picture.devicePixelRatio()
+    at = lambda y: picture.pixelColor(round((cell.left() + 6) * scale), round(y * scale))  # noqa: E731
+    below = cell.top() + app_module.GRID_SIZES["medium"]
+    first, last = at(below + line * 0.7), at(below + line * 2.6)
+    assert len(w.details.row["name"]) < 12 and first != last == w.grid.palette().base().color(), (first.name(), last.name())
+    w.set_view_mode(mode)
     w.list.sortByColumn(app_module.SIZE, Qt.SortOrder.DescendingOrder)
     sizes = [r["size"] for r in w.models.rows]
     assert sizes == sorted(sizes, reverse=True) and w.details.row["name"] == "sun_gear"
@@ -970,6 +984,16 @@ def run(root):
     assert w.library.get(str(drive / "Wyvern - 1/files/wyvern_wings.stl"))["tags"] == "button plug, PETG"
     print("drives: ok")
 
+    # Staying awake while there is work. On Linux it takes a desktop, which test computers don't have.
+    awake = desktop.KeepAwake()
+    awake.set(True)
+    wait(200)
+    assert awake.working() or desktop.IS_LINUX
+    helper = awake._helper
+    awake.set(False)
+    assert not awake.working() and (helper is None or helper.poll() is not None)
+    assert settle(lambda: not w.keep_awake.on), "the computer is kept awake with nothing to do"
+
     check_import(w, root)
 
     # Closing drops the previews that are waiting to be made, rather than making them all first.
@@ -1047,6 +1071,7 @@ def run(root):
         assert settle(lambda: len(w.models.rows) == 7), "new models aren't shown until the scan ends"
         assert w.scan_thread.isRunning() and w.library.count() == 7, "nothing may be removed before the scan ends"
         w._update_status()
+        assert w.keep_awake.on, "the computer may go to sleep while it scans"
         assert w.activity.isVisible() and "Scanning PrintDrive: " in w.activity.text.text() and w.activity.bar.maximum() == 0
     finally:
         slow.clear()
@@ -1106,6 +1131,7 @@ def check_import(w, root):
 
     def use(dialog):  # .ply out, .jpg in; the arrows, and what a drag ends with
         dialog.show()
+        assert dialog.tabs.count() == 2
         assert settle(lambda: dialog.thread_.isFinished() and not dialog.timer.isActive())
         assert sides(dialog) == ([".html", ".jpg", ".txt"], [".chitubox", ".ply", ".stl"]), sides(dialog)
         assert "6 files" in dialog.status.text() and not dialog.to_left.isEnabled()
@@ -1156,10 +1182,113 @@ def check_import(w, root):
         assert settle(lambda: settled() and len(kept()) == 2) and kept() == {"stl", "chitubox"}, kept()
         w.remove_folders([place])
         assert not w.library.folder_types(place)
+        # The Folders tab: one left out before anything is added, and two folders at once.
+        def leave_out(dialog):
+            dialog.show()
+            dialog.tabs.setCurrentIndex(1)
+            tree = dialog.tree
+            assert settle(lambda: dialog.thread_.isFinished() and not dialog.timer.isActive() and tree.topLevelItemCount() == 2)
+            backup, kit = tree.topLevelItem(0), tree.topLevelItem(1)
+            assert [backup.text(0), backup.text(1), kit.text(0), kit.text(1)] == ["Backup", "1", "Kit", "5"]
+            kit.setCheckState(0, Qt.CheckState.Checked)
+            assert sides(dialog) == ([".html"], []) and "1 left out" in dialog.tabs.tabText(1), sides(dialog)
+            kit.setCheckState(0, Qt.CheckState.Unchecked)
+            backup.setCheckState(0, Qt.CheckState.Checked)
+            assert ".html" not in sides(dialog)[0] and dialog.found() and dialog.ignored(place) == [os.path.join(place, "Backup")]
+            dialog.accept()
+            return dialog.result()
+
+        app_module.importing.ImportDialog.exec = leave_out
+        w.import_folders([place])
+        assert settle(lambda: settled() and len(kept()) == 3) and w.library.ignored(place) == [os.path.join(place, "Backup")]
+        w.remove_folders([place])
+
+        def put_back(dialog):  # left out before it was looked through, and put back after: it has to look again
+            kit = os.path.join(place, "Kit")
+            dialog.show()
+            assert dialog.tree.topLevelItemCount() == 2 and not dialog.tree.topLevelItem(0).text(1)
+            dialog.thread_.wait()
+            thread = app_module.importing.ListThread([place], dialog, [kit])
+            thread.start()
+            thread.wait()
+            assert set(thread.counts()) == {".html"} and thread.found() and not thread.not_looked_in()
+            thread.set_ignored([])
+            assert not thread.found() and thread.not_looked_in() == [kit]
+            dialog.reject()
+            return dialog.result()
+
+        app_module.importing.ImportDialog.exec = put_back
+        w.import_folders([place, str(root)])
         app_module.importing.ImportDialog.exec = early
         w.import_folders([place])
         assert settle(lambda: settled() and len(kept()) == 3) and kept() == {"stl", "chitubox", "ply"}, kept()
+        # Folders inside it to ignore, with the tags kept, and the insides of Mac apps.
+        for name in ("Old/deep/one.stl", "Old/two.stl", "Tool.app/Contents/bed.stl", "notes.app/three.stl"):
+            Path(place, name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(Path(place, "Kit/part.stl"), Path(place, name))
+        stems = lambda: sorted(r["name"] for r in w.library.search(folder=place))  # noqa: E731
+        w.rescan([place])
+        assert settle(lambda: settled() and len(stems()) == 6) and stems() == ["one", "part", "part", "part", "three", "two"], stems()
+        old = os.path.join(place, "Old")
+        w.library.update(os.path.join(old, "two.stl"), tags="keep me")
+        assert w.library.models_below(place)[old] == 2
+        real_question = app_module.QMessageBox.question
+        app_module.QMessageBox.question = lambda *a: app_module.QMessageBox.StandardButton.Yes
+        try:
+            w.rescan([place])  # stopped, and done again without the folder
+            w.ignore_folder(place, old)
+        finally:
+            app_module.QMessageBox.question = real_question
+        assert settle(lambda: settled() and len(stems()) == 4) and w.library.ignored(place) == [old], stems()
+        w.rescan([place])
+        assert settle(settled) and "two" not in stems(), "a rescan brought an ignored folder back"
+        app_module.importing.ImportDialog.exec = early
+        # The window with check boxes: folders with models are there at once, the others when the drive has answered.
+        real_ignored, real_subfolders = app_module.importing.IgnoredDialog.exec, app_module.importing.subfolders
+        slow_drive = [True]
+
+        def answer(path):
+            while slow_drive:
+                time.sleep(0.01)
+            return real_subfolders(path)
+
+        def tick(dialog):
+            dialog.show()
+            inside = lambda: [dialog.tree.topLevelItem(i).text(0) for i in range(dialog.tree.topLevelItemCount())]  # noqa: E731
+            item = lambda name: dialog.tree.topLevelItem(inside().index(name))  # noqa: E731
+            assert inside() == ["Kit", "notes.app", "Old"] and "Looking" in dialog.status.text(), inside()
+            assert item("Old").checkState(0) == Qt.CheckState.Checked and item("Kit").text(1) == "3"
+            item("Kit").setCheckState(0, Qt.CheckState.Checked)
+            slow_drive.clear()
+            assert settle(lambda: not dialog.status.text()) and inside() == ["Backup", "Kit", "notes.app", "Old"], inside()
+            item("Old").setExpanded(True)
+            assert settle(lambda: not dialog.status.text()) and item("Old").child(0).text(0) == "deep"
+            item("Old").child(0).setCheckState(0, Qt.CheckState.Checked)
+            assert dialog.ignored() == [os.path.join(place, "Kit"), old], dialog.ignored()
+            dialog.accept()
+            return dialog.result()
+
+        def untick(dialog):
+            for i in range(dialog.tree.topLevelItemCount()):
+                dialog.tree.topLevelItem(i).setCheckState(0, Qt.CheckState.Unchecked)
+            dialog.accept()
+            return dialog.result()
+
+        app_module.importing.subfolders = answer
+        try:
+            app_module.importing.IgnoredDialog.exec = tick
+            w.edit_ignored(place)
+            assert settle(lambda: settled() and stems() == ["three"]), stems()
+            app_module.importing.IgnoredDialog.exec = untick
+            w.edit_ignored(place)
+        finally:
+            slow_drive.clear()
+            app_module.importing.IgnoredDialog.exec, app_module.importing.subfolders = real_ignored, real_subfolders
+        assert settle(lambda: settled() and len(stems()) == 6) and w.library.ignored(place) == [], stems()
+        assert w.library.get(os.path.join(old, "two.stl"))["tags"] == "keep me"
+        w.library.set_ignored(place, [old])
         w.remove_folders([place])
+        assert w.library.ignored(place) == []
     finally:
         app_module.importing.ImportDialog.exec = real_exec
     assert settle(settled) and w.library.count() == 6

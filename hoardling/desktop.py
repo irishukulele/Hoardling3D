@@ -9,6 +9,7 @@ The rest of the app asks this module instead of checking the platform itself:
 * mount_roots(): folders where drives and network shares appear, to watch for changes.
 * drives_signature(): a cheap value that changes when a drive letter comes or goes (Windows).
 * set_app_identity(): before the window opens, so the taskbar shows Hoardling3D's own icon (Windows).
+* KeepAwake: keeps the computer from going to sleep while there is work to do.
 """
 
 import os
@@ -27,6 +28,76 @@ IS_LINUX = sys.platform.startswith("linux")
 
 FILE_MANAGER = "Finder" if IS_MAC else "Explorer" if IS_WINDOWS else "File Manager"
 APP_USER_MODEL_ID = "Hoardling.Hoardling3D"
+
+
+def _outside_env():
+    """The environment for other programs on Linux: the installed app has its own libraries on the search path, which
+    they can't use."""
+    env = dict(os.environ)
+    if IS_LINUX and getattr(sys, "frozen", False):
+        before = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        env.pop("LD_LIBRARY_PATH", None)
+        if before:
+            env["LD_LIBRARY_PATH"] = before
+    return env
+
+
+class KeepAwake:
+    """Keeps the computer from going to sleep by itself; the screen may still turn off. It ends with the app, even if that
+    crashes. Closing the lid of a laptop still puts it to sleep."""
+
+    def __init__(self):
+        self.on = False
+        self._helper, self._untried = None, []
+        self._accepted = False  # by Windows
+
+    def set(self, on):
+        """Cheap if nothing changes, so it can be called all the time. Use one thread."""
+        if on != self.on:
+            self.on = on
+            if IS_WINDOWS:
+                import ctypes
+
+                continuous, system_required = 0x80000000, 0x00000001
+                state = ctypes.c_uint(continuous | (system_required if on else 0))
+                self._accepted = ctypes.windll.kernel32.SetThreadExecutionState(state) != 0
+                return
+            self._end_helper()
+            self._untried = self._helpers() if on else []
+        # A helper that isn't installed, or doesn't work with this desktop, ends at once: try the next one.
+        while self.on and self._untried and not self.working():
+            try:
+                # On Linux it runs for as long as its input is open, which is as long as this app runs.
+                self._helper = subprocess.Popen(
+                    self._untried.pop(0), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env=_outside_env(),
+                )
+            except OSError:
+                pass
+
+    def working(self):
+        return self.on and self._accepted if IS_WINDOWS else self._helper is not None and self._helper.poll() is None
+
+    @staticmethod
+    def _helpers():
+        if IS_MAC:
+            return [["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]]
+        why = "Importing 3D models"
+        helpers = [
+            ["systemd-inhibit", "--what=sleep", "--mode=block", "--who=Hoardling3D", f"--why={why}", "cat"],
+            ["gnome-session-inhibit", "--app-id", "Hoardling3D", "--reason", why, "--inhibit", "suspend", "cat"],
+        ]
+        return helpers[::-1] if "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper() else helpers
+
+    def _end_helper(self):
+        helper, self._helper = self._helper, None
+        if helper:
+            helper.stdin.close()
+            helper.terminate()
+            try:
+                helper.wait(2)
+            except subprocess.TimeoutExpired:
+                helper.kill()
 
 
 def reveal(path):
@@ -86,7 +157,7 @@ def open_with(app, path):
     try:
         if IS_MAC and app.lower().endswith(".app"):
             return subprocess.run(["open", "-a", app, path], capture_output=True).returncode == 0
-        subprocess.Popen([app, os.path.normpath(path)], start_new_session=not IS_WINDOWS)
+        subprocess.Popen([app, os.path.normpath(path)], start_new_session=not IS_WINDOWS, env=_outside_env())
         return True
     except OSError:
         return False

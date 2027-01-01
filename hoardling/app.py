@@ -1,6 +1,7 @@
 """Hoardling3D main window."""
 
 import html
+import math
 import os
 import re
 import sys
@@ -48,6 +49,8 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QShortcut,
+    QTextLayout,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -254,11 +257,30 @@ class GridDelegate(QStyledItemDelegate):
 
     cell = QSize()
 
+    def name_rect(self, item, style):
+        """The full width of the name's area, but only as many lines as the name takes."""
+        area = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, item, item.widget)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, item, item.widget) + 1
+        layout = QTextLayout(item.text, item.font)
+        layout.setTextOption(QTextOption(Qt.AlignmentFlag.AlignHCenter))  # wraps as the style does
+        height = 0
+        layout.beginLayout()
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(area.width() - 2 * margin)
+            height += line.height()
+        layout.endLayout()
+        area.setHeight(min(area.height(), math.ceil(height)))
+        return area
+
     def paint(self, painter, option, index):
-        super().paint(painter, option, index)
         item = QStyleOptionViewItem(option)
         self.initStyleOption(item, index)
         style = option.widget.style() if option.widget else QApplication.style()
+        shown = QStyleOptionViewItem(option)
+        if item.state & QStyle.StateFlag.State_Selected and not item.showDecorationSelected:
+            # Only the name is highlighted, not the empty lines that are kept below it for longer ones.
+            shown.rect = option.rect.adjusted(0, 0, 0, self.name_rect(item, style).bottom() - option.rect.bottom())
+        super().paint(painter, shown, index)
         icon = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, item, option.widget)
         ext = index.data(Qt.ItemDataRole.UserRole)["ext"]
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
@@ -975,6 +997,8 @@ class MainWindow(QMainWindow):
         self.thumbs = ThumbnailManager(thumbnail_dir, THUMB_SIZE, self)
         self.indexer = IndexThread(self.library.db_path, self)
         self._index_again = False  # asked for while it was running
+        self._looking = None  # the import window's thread, while it is open
+        self.keep_awake = desktop.KeepAwake()
         self._just_found = {}  # folder -> what the import window found in it, for the next scan
         self.indexer.batchSaved.connect(self._on_index_batch)
         self.indexer.finished.connect(self._on_index_finished)
@@ -1502,17 +1526,20 @@ class MainWindow(QMainWindow):
         """Ask which types of file to take, then add the folders."""
         folders = list(dict.fromkeys(normalize_folder(f) for f in folders))
         dialog = importing.ImportDialog(folders, parent=QApplication.activeWindow() or self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        self._looking = dialog.thread_
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        self._looking = None
+        if accepted:
             if len(folders) > 1 and self._shown() == NO_FOLDER:
                 self._show_in_sidebar(ALL_MODELS)  # rather than just the first of them
             for folder in folders:
                 found = dialog.found().get(folder)
-                self.add_folder(folder, dialog.choices(), found)
+                self.add_folder(folder, dialog.choices(), found, dialog.ignored(folder))
         dialog.deleteLater()
 
     def choose_types(self, folder):
         """Change which types of file are taken from a folder in the library."""
-        dialog = importing.ImportDialog([folder], self.library.folder_types(folder), self)
+        dialog = importing.ImportDialog([folder], self.library.folder_types(folder), self, self.library.ignored(folder))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.library.set_folder_types(folder, dialog.choices())
             self._rescan_with(folder, dialog.found().get(folder))
@@ -1522,13 +1549,46 @@ class MainWindow(QMainWindow):
         """Rescan, using what was just found there, if anything."""
         if found:
             self._just_found[folder] = found
+        self._scan_afresh(folder)
+
+    def _scan_afresh(self, folder):
+        """Scan with what was just chosen for the folder. A scan that is going on is stopped, and done again after."""
+        if self.scan_thread and self.scan_thread.isRunning() and folder in self.scan_thread.folders:
+            self._scan_queue += [f for f in self.scan_thread.folders if f != folder and f not in self._scan_queue]
+            self.scan_thread.requestInterruption()
         self.rescan([folder])
 
-    def add_folder(self, folder, types=None, found=None):
-        """types: {type: whether to take it}, if not the usual. found: what is in the folder, if that is known."""
+    def set_ignored(self, folder, paths):
+        self.library.set_ignored(folder, paths)
+        self._scan_afresh(folder)
+
+    def edit_ignored(self, folder):
+        before = self.library.ignored(folder)
+        dialog = importing.IgnoredDialog(folder, before, self.library.models_below(folder), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.ignored() != before:
+            self.set_ignored(folder, dialog.ignored())
+        dialog.deleteLater()
+
+    def ignore_folder(self, folder, path):
+        """Ignore a folder inside a library folder, after asking."""
+        count = self.library.models_below(folder)[path]
+        text = (
+            f"{'Its one model leaves' if count == 1 else f'Its {count:,} models leave'} your library. The files aren't "
+            "touched, and tags come back if you stop ignoring it.\n\nTo undo this, right-click "
+            f"“{Path(folder).name or folder}” in the sidebar and choose Ignored folders…"
+        )
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(self, f"Ignore “{Path(path).name}”?", text, buttons.Yes | buttons.Cancel) == buttons.Yes:
+            self.set_ignored(folder, [*self.library.ignored(folder), path])
+
+    def add_folder(self, folder, types=None, found=None, ignored=()):
+        """types: {type: whether to take it}, if not the usual. found: what is in the folder, if that is known.
+        ignored: folders inside it to leave out."""
         folder = self.library.add_folder(folder)  # normalized, e.g. no trailing slash
         if types:
             self.library.set_folder_types(folder, types)
+        if ignored:
+            self.library.set_ignored(folder, [*self.library.ignored(folder), *ignored])
         self._reload_sidebar()
         self._rescan_with(folder, found)
         if self._shown() == NO_FOLDER:
@@ -1803,6 +1863,8 @@ class MainWindow(QMainWindow):
         """The bar above the status bar: what is going on, if anything is."""
         scan, indexer = self.scan_thread, self.indexer
         scanning = scan is not None and scan.isRunning()
+        looking = self._looking is not None and self._looking.isRunning()  # the import window
+        self.keep_awake.set(not self._closing and (scanning or looking or indexer.isRunning()))
         if scanning:
             self.activity.show_state(activity.scan_text(scan))
         elif indexer.isRunning() and indexer.total:
@@ -2048,6 +2110,13 @@ class MainWindow(QMainWindow):
         menu.addAction(self.details.reveal.text(), lambda: desktop.reveal(row["path"]))
         menu.addAction("Remove from favorites" if row["favorite"] else "★ Add to favorites", lambda: self._toggle_favorite(row))
         menu.addAction("Regenerate preview", lambda: self._regenerate(row))
+        inside = [str(p) for p in Path(row["path"]).parents if str(p).startswith(os.path.join(row["folder"], ""))]
+        if inside:
+            menu.addSeparator()
+            ignore = menu.addMenu("Ignore a folder it is in")
+            for path in reversed(inside):  # the outermost first
+                name = os.path.relpath(path, row["folder"]).replace("&", "&&")
+                ignore.addAction(name, lambda p=path: self.ignore_folder(row["folder"], p))
         menu.exec(view.viewport().mapToGlobal(pos))
 
     def _toggle_favorite(self, row):
@@ -2067,6 +2136,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Rescan this folder", lambda: self.rescan([folder]))
         types = menu.addAction("Choose file types…", lambda: self.choose_types(folder))
         types.setEnabled(folder not in self.unavailable)
+        menu.addAction("Ignored folders…", lambda: self.edit_ignored(folder))
         menu.addAction("Remove from library (files are not deleted)", lambda: self._remove_folder(folder))
         menu.exec(self.sidebar.viewport().mapToGlobal(pos))
 
@@ -2099,6 +2169,7 @@ class MainWindow(QMainWindow):
         self.set_preview(False)
         QSettings().setValue("geometry", self.saveGeometry())
         QSettings().setValue("list_header", self.list.header().saveState())
+        self.keep_awake.set(False)
         self.hide()  # what follows can take a few seconds
         self.thumbs.pool.clear()  # the previews still to be made; there can be hundreds
         for thread in filter(None, (self._search_running, self.scan_thread)):
