@@ -74,6 +74,11 @@ Get the file for your computer from the [latest release](https://github.com/iris
 - **Mac**: click **Done**, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 - **Windows**: click **More info**, then **Run anyway**.
 
+On Windows, **your browser may hold the download back first**. The file is then called something like `Unconfirmed 123456.crdownload` and can't be opened. Press **Ctrl+J** to see your downloads, then:
+
+- **Chrome**: choose **Keep** next to the file. It may be in the **⋮** menu, or be called **Download suspicious file**.
+- **Edge**: point at the file, click **⋯** and **Keep**, then **Show more** and **Keep anyway**.
+
 `SHA256SUMS.txt` in the release has each file's checksum, if you want to check your download. On Linux, if nothing happens, start it from a terminal to see what's missing.
 
 ## Running it from the source code
