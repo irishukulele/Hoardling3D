@@ -405,8 +405,7 @@ class ImportDialog(QDialog):
         progress.addWidget(self.bar)
         progress.addWidget(self.status, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        self.ok = buttons.addButton("Save" if self.again else "Import", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.ok.setDefault(True)
+        self.ok = buttons.addButton("Apply" if self.again else "Import", QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         types = QWidget()
@@ -438,6 +437,7 @@ class ImportDialog(QDialog):
             layout.addWidget(self.tabs, 1)
         layout.addLayout(progress)
         layout.addWidget(buttons)
+        self.ok.setDefault(True)  # only works once it is in the window: before, Cancel became the default
 
         self.thread_ = ListThread(folders, self, ignored)
         self.timer = QTimer(self, interval=400)
@@ -537,7 +537,7 @@ class IgnoredDialog(QDialog):
         self.ignored = self.tree.ignored
         self.status = QLabel()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        buttons.addButton("Ignore", QDialogButtonBox.ButtonRole.AcceptRole).setDefault(True)
+        self.ok = buttons.addButton("Apply", QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
@@ -545,5 +545,6 @@ class IgnoredDialog(QDialog):
         layout.addWidget(self.tree, 1)
         layout.addWidget(self.status)
         layout.addWidget(buttons)
+        self.ok.setDefault(True)  # once it is in the window, as above
         self.tree.looking.connect(lambda on: self.status.setText("Looking for folders without models…" if on else ""))
         self.tree.start()

@@ -1136,6 +1136,7 @@ def check_import(w, root):
 
     def use(dialog):  # .ply out, .jpg in; the arrows, and what a drag ends with
         dialog.show()
+        assert dialog.ok.isDefault()  # Return imports
         assert dialog.tabs.count() == 2
         assert settle(lambda: dialog.thread_.isFinished() and not dialog.timer.isActive())
         assert sides(dialog) == ([".html", ".jpg", ".txt"], [".chitubox", ".ply", ".stl"]), sides(dialog)
@@ -1259,6 +1260,7 @@ def check_import(w, root):
 
         def tick(dialog):
             dialog.show()
+            assert dialog.ok.isDefault()
             inside = lambda: [dialog.tree.topLevelItem(i).text(0) for i in range(dialog.tree.topLevelItemCount())]  # noqa: E731
             item = lambda name: dialog.tree.topLevelItem(inside().index(name))  # noqa: E731
             assert inside() == ["Kit", "notes.app", "Old"] and "Looking" in dialog.status.text(), inside()
