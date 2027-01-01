@@ -16,6 +16,7 @@ from PySide6.QtCore import QObject, QPointF, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 
 from hoardling.gcode import GCODE_EXTS, picture
+from hoardling.indexer import can_read
 from hoardling.loader import load_mesh, mesh_stats
 
 THUMB_SIZE = 256
@@ -103,7 +104,7 @@ _FILE_NAME = re.compile(r"[0-9a-f]{40}\.png")  # the names this module gives its
 
 
 class _Signals(QObject):
-    done = Signal(str, bool, object)  # path, ok, stats dict or error message
+    done = Signal(str, bool, object)  # path, ok, stats dict, or whether the file could be opened
 
 
 class _ThumbJob(QRunnable):
@@ -123,8 +124,8 @@ class _ThumbJob(QRunnable):
             verts, faces = load_mesh(self.path)
             self._save(render_thumbnail(verts, faces))
             self.signals.done.emit(self.path, True, mesh_stats(verts, faces))
-        except Exception as e:
-            self.signals.done.emit(self.path, False, str(e))
+        except Exception:
+            self.signals.done.emit(self.path, False, can_read(self.path))
 
     def _save(self, image):
         part = f"{self.out_path}.part"  # renamed once complete, so a half-written thumbnail is never used
@@ -151,6 +152,7 @@ class ThumbnailManager(QObject):
         self._pixmaps = OrderedDict()  # version -> QPixmap, least recently used first
         self._pending = set()
         self._failed = set()
+        self._unreachable = set()  # those of the failed ones that couldn't be opened
         self._out_paths = {}
 
     def _cache_path(self, row):
@@ -252,6 +254,13 @@ class ThumbnailManager(QObject):
     def failed(self, row):
         return self._version(row) in self._failed
 
+    def retry_unreachable(self, folder):
+        """Try the files in folder that couldn't be opened again when they are next shown. Returns whether there are any."""
+        again = {v for v in self._unreachable if v[0].startswith(os.path.join(folder, ""))}
+        self._unreachable -= again
+        self._failed -= again
+        return bool(again)
+
     def pending_count(self):
         return len(self._pending)
 
@@ -273,4 +282,6 @@ class ThumbnailManager(QObject):
         else:
             version, _cached = self._out_paths.pop(path)
             self._failed.add(version)
+            if not info:
+                self._unreachable.add(version)
             self.ready.emit(path, None)

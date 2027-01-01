@@ -23,7 +23,7 @@ def load_mesh(path):
     if ext in GCODE_EXTS:
         return load_gcode(path)
     if ext not in MESH_EXTS:
-        raise LoadError(f"Unsupported file type: {ext}")
+        raise LoadError(f"There is no preview for {ext or 'this type of'} files")
 
     import trimesh
 

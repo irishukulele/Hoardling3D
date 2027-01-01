@@ -279,7 +279,7 @@ class TagManagerDialog(QDialog):
 
     def relink_to(self, old, new):
         """Give the missing file's tags to the file `new`, wherever it is; if needed, add its folder to the library."""
-        if Path(new).suffix.lower() not in SUPPORTED_EXTS:
+        if Path(new).suffix.lower() not in SUPPORTED_EXTS | {Path(old).suffix.lower()}:
             QMessageBox.warning(self, "Can't use that file", f"{os.path.basename(new)} isn't a type of file the library keeps.")
             return
         new, folder = self.library.locate(new)

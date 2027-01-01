@@ -138,5 +138,6 @@ class ModelViewer(QWidget):
             self.plotter.view_yz()
 
     def shutdown(self):
+        self._pool.clear()
         if self.plotter is not None:
             self.plotter.close()
