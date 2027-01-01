@@ -1,5 +1,5 @@
 # Versioning: works out the next version from the commit messages pushed to main, then updates
-# __version__ and CHANGELOG.md, tags the release and publishes it on GitHub. Settings are in
+# __version__ and CHANGELOG.md and tags it, makes the downloads, and publishes both on GitHub. Settings are in
 # pyproject.toml; commit message rules are in CONTRIBUTING.md.
 
 name: Release
@@ -21,10 +21,11 @@ jobs:
   release:
     runs-on: ubuntu-latest
     permissions:
-      contents: write  # push the version commit and tag, and create the GitHub Release
+      contents: write  # push the version commit and tag
     outputs:
       released: ${{ steps.release.outputs.released }}
       tag: ${{ steps.release.outputs.tag }}
+      notes: ${{ steps.release.outputs.release_notes }}
     steps:
       # Actions are pinned to exact commits, so a changed tag upstream can't change what runs here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -36,20 +37,22 @@ jobs:
       - name: Release the pushed commit
         run: git reset --hard ${{ github.sha }}
 
-      - name: Work out the version and publish it
+      - name: Work out the version and tag it
         id: release
         uses: python-semantic-release/python-semantic-release@b700dbeb1f431a0fcc30a79f3f0869407fe07278  # v10.7.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          vcs_release: "false"  # published below, once its downloads are made
           git_committer_name: github-actions[bot]
           git_committer_email: 41898282+github-actions[bot]@users.noreply.github.com
 
-  # Then make the downloads and add them to the release, which takes about half an hour.
+  # Then make the downloads and publish the release with them, which takes about a quarter of an hour.
   installers:
     needs: release
     if: needs.release.outputs.released == 'true'
     permissions:
-      contents: write  # add files to the release
+      contents: write  # create the GitHub Release
     uses: ./.github/workflows/installers.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
+      notes: ${{ needs.release.outputs.notes }}
