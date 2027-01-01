@@ -2,9 +2,9 @@
 # To upgrade: change a version here, run setup again, run tests/test_smoke.py, and commit.
 # Dependabot opens a pull request here for new versions (monthly) and for security fixes (right away).
 PySide6==6.12.1
-numpy==2.4.6
+numpy==2.6.0
 trimesh==5.2.6
-networkx==3.6.1
+networkx==3.7
 lxml==6.2.1
 pyvista==0.49.3
 pyvistaqt==0.14.2
