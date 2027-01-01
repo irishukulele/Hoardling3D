@@ -31,9 +31,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import trimesh  # noqa: E402
 from PySide6.QtCore import QBuffer, QEventLoop, QItemSelectionModel, QMimeData, QPoint, QSettings, QStandardPaths, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import QImage  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QPalette  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QStyleFactory, QWidget  # noqa: E402
 
 import hoardling.app as app_module  # noqa: E402
 from hoardling import backups, desktop, gcode, library as library_module, settings, tags as tag_manager, thumbnails as thumbnails_module  # noqa: E402
@@ -165,10 +165,21 @@ def check_settings(w, drive, root):
     applied = []  # an offscreen window has no light or dark to look at
     real_theme, settings.apply_theme = settings.apply_theme, lambda: applied.append(QSettings().value("theme"))
     for theme in ("dark", "system"):
-        dialog.theme.setCurrentIndex(dialog.theme.findData(theme))
+        w.theme_actions[theme].trigger()
+        assert w.theme_actions[theme].isChecked() and settings.theme() == theme
     settings.apply_theme = real_theme
     settings.apply_theme()
     assert applied == ["dark", "system"], applied
+    # When the colors change, everything with a style sheet gets it again: on Windows it would keep the old ones.
+    usual, other, sheets, restyled = w.palette(), w.palette(), w.menuBar().styleSheet(), []
+    real_restyle, settings.restyle = settings.restyle, lambda: (real_restyle(), restyled.append(True))
+    other.setColor(QPalette.ColorRole.WindowText, QColor("#335577"))
+    w.setPalette(other)
+    wait(100)
+    w.setPalette(usual)
+    wait(100)
+    settings.restyle = real_restyle
+    assert 2 <= len(restyled) < 20 and w.menuBar().styleSheet() == sheets and dialog.tabs.styleSheet() == settings.TAB_STYLE, restyled
 
     for box, action in [(dialog.titles, w.titles_action), (dialog.full_path, w.full_path_action), (dialog.details, w.details_action)]:
         before = action.isChecked()
@@ -727,17 +738,28 @@ def run(root):
     assert app_module.breakable("part_0.4n_PLA") == "part_\u200b0.4n_\u200bPLA"
     # The highlight of a selected model covers the lines its name takes, not the empty ones below.
     mode = w.view_mode
-    w.set_view_mode("medium")
-    wait(100)
-    w.grid.scrollTo(w.grid.currentIndex())
-    wait(100)
-    cell, line = w.grid.visualRect(w.grid.currentIndex()), w.grid.fontMetrics().lineSpacing()
-    picture = w.grid.viewport().grab().toImage()
-    scale = picture.devicePixelRatio()
-    at = lambda y: picture.pixelColor(round((cell.left() + 6) * scale), round(y * scale))  # noqa: E731
-    below = cell.top() + app_module.GRID_SIZES["medium"]
-    first, last = at(below + line * 0.7), at(below + line * 2.6)
-    assert len(w.details.row["name"]) < 12 and first != last == w.grid.palette().base().color(), (first.name(), last.name())
+    # Windows' own style, which the tests don't get by themselves, draws one box around the thumbnail and the name.
+    own = w.grid.style()
+    for name in [None, *(n for n in QStyleFactory.keys() if n.lower() == "windows11")]:
+        if name:
+            style = QStyleFactory.create(name)
+            w.grid.setStyle(style)
+        w.set_view_mode("medium")
+        wait(100)
+        w.grid.scrollTo(w.grid.currentIndex())
+        wait(100)
+        cell, line = w.grid.visualRect(w.grid.currentIndex()), w.grid.fontMetrics().lineSpacing()
+        picture = w.grid.viewport().grab().toImage()
+        scale = picture.devicePixelRatio()
+        at = lambda y: picture.pixelColor(round((cell.left() + 6) * scale), round(y * scale))  # noqa: E731
+        below = cell.top() + app_module.GRID_SIZES["medium"]
+        first, last = at(below + line * 0.7), at(below + line * 2.6)
+        assert len(w.details.row["name"]) < 12 and first != last == w.grid.palette().base().color(), (name, first.name(), last.name())
+        if name:  # the box goes on a little below the name
+            room = app_module.GridDelegate.room_below(style)
+            edge = next(y for y in range(below + line // 2, cell.bottom() + 1) if at(y) == last)
+            assert room and line + room - 2 <= edge - below <= line + room + 8, (edge - below, line, room)
+    w.grid.setStyle(own)
     w.set_view_mode(mode)
     w.list.sortByColumn(app_module.SIZE, Qt.SortOrder.DescendingOrder)
     sizes = [r["size"] for r in w.models.rows]

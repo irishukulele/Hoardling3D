@@ -1,8 +1,8 @@
-"""The Settings window (Edit > Settings): appearance, library folders, slicer, and thumbnail storage.
+"""The Settings window (Edit > Settings): names, library folders, slicer, and thumbnail storage.
 
 Changes take effect, and are saved, as they are made; there is no OK or Apply. Values live in QSettings:
 
-* theme: "system", "light" or "dark"
+* theme: "system", "light" or "dark"; chosen in View > Appearance
 * use_titles, show_full_path, show_details: shared with the View menu, whose actions do the work
 * slicer_models, slicer_gcode: path of the app that opens each kind of file; empty for the system's default
 * thumbnail_dir: folder chosen for thumbnails; empty for the usual cache folder
@@ -19,6 +19,7 @@ from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -57,10 +58,28 @@ TAB_STYLE = (
 THUMBNAIL_FOLDER = "Hoardling3D thumbnails"  # made inside a chosen folder, so nothing else is ever mixed in
 
 
+def theme():
+    saved = QSettings().value("theme", "system")
+    return saved if saved in THEMES else "system"
+
+
+def set_theme(key):
+    QSettings().setValue("theme", key)
+    apply_theme()
+
+
 def apply_theme():
     """Use the saved light or dark setting. Call once the application's name is set, and after a change."""
-    theme = THEMES.get(QSettings().value("theme", "system"), THEMES["system"])
-    QGuiApplication.styleHints().setColorScheme(theme[1])
+    QGuiApplication.styleHints().setColorScheme(THEMES[theme()][1])
+
+
+def restyle():
+    """Give everything with a style sheet of its own the colors it should have now. On Windows they otherwise keep the
+    old ones when the window turns light or dark: black on black, or white on white."""
+    for widget in QApplication.allWidgets():
+        if sheet := widget.styleSheet():
+            widget.setStyleSheet("")
+            widget.setStyleSheet(sheet)
 
 
 def slicer_for(ext):
@@ -160,13 +179,6 @@ class SettingsDialog(QDialog):
     def _general_tab(self):
         page = QWidget()
         form = QFormLayout(page)
-        self.theme = QComboBox()
-        for key, (label, _scheme) in THEMES.items():
-            self.theme.addItem(label, key)
-        self.theme.setCurrentIndex(max(0, self.theme.findData(QSettings().value("theme", "system"))))
-        self.theme.currentIndexChanged.connect(self._set_theme)
-        form.addRow("Appearance", self.theme)
-
         self.titles = self._mirror(self.window_.titles_action, "Use internal names")
         self.titles.setToolTip("Show a model's own name when its file has one. Off: always show file names.")
         form.addRow("Names", self.titles)
@@ -186,10 +198,6 @@ class SettingsDialog(QDialog):
         box.toggled.connect(action.setChecked)
         action.toggled.connect(box.setChecked)
         return box
-
-    def _set_theme(self):
-        QSettings().setValue("theme", self.theme.currentData())
-        apply_theme()
 
     # ---- Folders ----
 

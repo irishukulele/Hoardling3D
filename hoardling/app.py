@@ -257,6 +257,12 @@ class GridDelegate(QStyledItemDelegate):
 
     cell = QSize()
 
+    @staticmethod
+    def room_below(style):
+        """Empty space below the name of a selected model. Windows highlights the thumbnail and the name together, in
+        one box, which would otherwise end right at the letters."""
+        return 6 if style.name().lower().startswith("windows") else 0
+
     def name_rect(self, item, style):
         """The full width of the name's area, but only as many lines as the name takes."""
         area = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, item, item.widget)
@@ -279,7 +285,8 @@ class GridDelegate(QStyledItemDelegate):
         shown = QStyleOptionViewItem(option)
         if item.state & QStyle.StateFlag.State_Selected and not item.showDecorationSelected:
             # Only the name is highlighted, not the empty lines that are kept below it for longer ones.
-            shown.rect = option.rect.adjusted(0, 0, 0, self.name_rect(item, style).bottom() - option.rect.bottom())
+            bottom = self.name_rect(item, style).bottom() + self.room_below(style)
+            shown.rect.setBottom(min(option.rect.bottom(), bottom))
         super().paint(painter, shown, index)
         icon = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, item, option.widget)
         ext = index.data(Qt.ItemDataRole.UserRole)["ext"]
@@ -1338,6 +1345,8 @@ class MainWindow(QMainWindow):
         self.titles_action.setChecked(QSettings().value("use_titles", True, type=bool))
         self.models.use_titles = self.details.use_titles = self.titles_action.isChecked()
         self.titles_action.toggled.connect(self._set_use_titles)
+        view_menu.addSeparator()
+        self._appearance_menu(view_menu)
 
         # Support
         support_menu = bar.addMenu("&Support")
@@ -1353,6 +1362,17 @@ class MainWindow(QMainWindow):
         action(help_menu, f"&About {APP_NAME}", self._show_about)
 
         self._update_model_actions()
+
+    def _appearance_menu(self, parent):
+        menu = parent.addMenu("App&earance")
+        group = QActionGroup(menu)
+        self.theme_actions = {}
+        for key, (label, _scheme) in settings.THEMES.items():
+            act = menu.addAction(label, lambda k=key: settings.set_theme(k))
+            act.setCheckable(True)
+            group.addAction(act)
+            self.theme_actions[key] = act
+        self.theme_actions[settings.theme()].setChecked(True)
 
     def _combo_menu(self, parent, title, combo):
         """A submenu of radio items that mirrors a toolbar combo box."""
@@ -1394,6 +1414,13 @@ class MainWindow(QMainWindow):
         if event.type() == QEvent.Type.PaletteChange and hasattr(self, "view_actions"):
             for mode, act in self.view_actions.items():  # drawn in the text colour, which is now another one
                 act.setIcon(toolbar_icon(VIEW_ICONS[mode]))
+            QTimer.singleShot(0, self._restyle)  # once every window has the new colors
+
+    def _restyle(self):
+        settings.restyle()
+        more = self.findChild(QToolButton, "qt_toolbar_ext_button")  # the toolbar's "more" button, in a narrow window
+        if more:
+            more.setIcon(more.style().standardIcon(QStyle.StandardPixmap.SP_ToolBarHorizontalExtensionButton, None, more))
 
     def report_issue(self):
         feedback.FeedbackDialog(self).exec()
@@ -1974,7 +2001,7 @@ class MainWindow(QMainWindow):
             size = GRID_SIZES[mode]
             self.grid.setIconSize(QSize(size, size))
             text_height = NAME_LINES[mode] * self.grid.fontMetrics().lineSpacing()
-            cell = QSize(size + 24, size + text_height + 4)
+            cell = QSize(size + 24, size + text_height + 4 + GridDelegate.room_below(self.grid.style()))
             self.grid.itemDelegate().cell = cell
             self.grid.setGridSize(cell + QSize(6, 8))
         if self.center.currentWidget() is not self.empty:
