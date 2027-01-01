@@ -66,7 +66,6 @@ Get the file for your computer from the [latest release](https://github.com/iris
 | Computer | File | To install |
 |---|---|---|
 | Mac with Apple silicon (M1 or later) | `…-Mac-Apple-Silicon.dmg` | Open it and drag Hoardling3D to Applications |
-| Mac with an Intel processor | `…-Mac-Intel.dmg` | The same |
 | Windows 10 or 11 (64-bit) | `…-Windows-Setup.exe` | Run it. It installs for you only, without an administrator's password |
 | Linux (64-bit Intel or AMD) | `…-Linux-x86_64.AppImage` | Allow it to run (`chmod +x`, or in the file's properties), then open it |
 
@@ -79,7 +78,7 @@ Get the file for your computer from the [latest release](https://github.com/iris
 
 ## Running it from the source code
 
-This is for making changes, or if there's no download for your computer. You need 64-bit **Python 3.11, 3.12, 3.13 or 3.14** from [python.org](https://www.python.org/downloads/).
+This is for making changes, or if there's no download for your computer, such as a Mac with an Intel processor. You need 64-bit **Python 3.11, 3.12, 3.13 or 3.14** from [python.org](https://www.python.org/downloads/).
 
 ### Mac
 

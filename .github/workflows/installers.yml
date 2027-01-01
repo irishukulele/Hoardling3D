@@ -31,7 +31,6 @@ jobs:
         include:
           - { name: Windows, os: windows-latest }
           - { name: Mac Apple silicon, os: macos-15 }
-          - { name: Mac Intel, os: macos-15-intel }
           - { name: Linux, os: ubuntu-22.04 } # an old one, so that it runs on older systems too
     env:
       PYTHON_VERSION: "3.11"
