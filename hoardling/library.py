@@ -1049,7 +1049,7 @@ class ScanThread(QThread):
             found_docs.extend(docs)
             if models:
                 model_dirs.add(path)
-            if found and time.monotonic() - saved > wait:
+            if found and time.monotonic() - saved >= wait:
                 changes = library.conn.total_changes
                 # Counting the whole folder as unread keeps what hasn't been found again yet.
                 library.sync_folder(folder, found, _under_models(found_docs, folder, model_dirs), [folder], self.isInterruptionRequested, 0.01)
