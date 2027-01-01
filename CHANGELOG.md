@@ -5,6 +5,21 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 
 <!-- version list -->
 
+## v0.5.2 (2027-01-01)
+
+### Bug Fixes
+
+- Make light and dark mode readable on Windows, and move Appearance to the View menu
+  ([#8](https://github.com/irishukulele/Hoardling3D/pull/8),
+  [`9a3d862`](https://github.com/irishukulele/Hoardling3D/commit/9a3d862a171d1ca866c4c3abf91730b373d652e2))
+
+### Documentation
+
+- Say what to do when a browser holds back the Windows download
+  ([#7](https://github.com/irishukulele/Hoardling3D/pull/7),
+  [`0e3dacd`](https://github.com/irishukulele/Hoardling3D/commit/0e3dacd3f544e97f2bfe9d6be2b20ddebe599f36))
+
+
 ## v0.5.1 (2027-01-01)
 
 ### Bug Fixes
