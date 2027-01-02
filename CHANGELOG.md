@@ -12,6 +12,7 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 - Make light and dark mode readable on Windows, and move Appearance to the View menu
   ([#8](https://github.com/irishukulele/Hoardling3D/pull/8),
   [`9a3d862`](https://github.com/irishukulele/Hoardling3D/commit/9a3d862a171d1ca866c4c3abf91730b373d652e2))
+- Leave some room below the names of selected models on Windows
 
 ### Documentation
 
@@ -27,6 +28,8 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 - Publish each release with its installers
   ([#6](https://github.com/irishukulele/Hoardling3D/pull/6),
   [`d75db4f`](https://github.com/irishukulele/Hoardling3D/commit/d75db4f2a80d652c9c74e5cbb05b2ee7168036c8))
+- Offer downloads for Windows, Macs with Apple silicon, and Linux, which don't need Python. They list `.bgcode`
+  files but can't open them; that needs the source code version
 
 
 ## v0.5.0 (2027-01-01)
@@ -36,6 +39,22 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 - Add installers and keep very large libraries responsive
   ([#4](https://github.com/irishukulele/Hoardling3D/pull/4),
   [`ad0b1d3`](https://github.com/irishukulele/Hoardling3D/commit/ad0b1d356d13f898cac015b60119dceef9c7a1c0))
+- Choose which file types to import when adding a folder, or later with **Choose file types…**
+- Leave out folders, such as a computer backup, when importing or later with **Ignored folders…**, and keep their
+  tags
+- Leave out the insides of Mac apps, and documents that don't describe a model
+- Keep the window responding during big scans: with 200,000 small files, the longest freeze went from 6.6 seconds
+  to under 0.2
+- Show new models while the scan is still running, with a bar for how far it is, and list the files, problems and
+  times in **View → Activity…**
+- Keep the computer from going to sleep by itself during an import (not tried on a Linux desktop yet)
+- Sort by file type, with the sort menu now at the upper right of the models
+
+### Bug Fixes
+
+- Read files again once their drive is back, if it was disconnected
+- Quit without waiting for all the remaining previews
+- Show a message instead of crashing on Windows computers without a graphics driver
 
 
 ## v0.4.0 (2026-12-31)
