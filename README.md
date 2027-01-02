@@ -226,6 +226,7 @@ Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md). Need different terms
 | `THIRD_PARTY.md` | Licenses of the libraries Hoardling3D uses |
 | `.github/workflows/tests.yml` | Runs the smoke test on Windows, macOS and Linux |
 | `.github/workflows/installers.yml` | Makes the downloads for each release |
+| `.github/workflows/retry.yml` | Starts jobs again, at most twice, when GitHub had no computer free for them |
 | `.github/workflows/release.yml`, `pyproject.toml` | Versioning: works out each new version from commit messages, updates `CHANGELOG.md`, tags it and publishes a GitHub Release |
 | `CHANGELOG.md` | What changed in each version |
 | `.github/dependabot.yml` | Monthly pull requests for new versions of the pinned packages and actions |
