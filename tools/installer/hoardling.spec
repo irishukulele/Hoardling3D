@@ -36,6 +36,12 @@ for script in ("start", "check"):
                   "PyQt5", "PyQt6", "PySide2", "IPython", "pytest"],
     )
 
+if sys.platform == "linux":
+    # Use the computer's own copies of these. Ours come from the old system this is made on, and stop newer graphics
+    # drivers from loading ("Could not initialize GLX"). Every Linux desktop has them.
+    for a in analysis.values():
+        a.binaries = [b for b in a.binaries if Path(b[0]).name not in ("libstdc++.so.6", "libgcc_s.so.1")]
+
 
 def program(script, name, console):
     a = analysis[script]
