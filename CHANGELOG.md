@@ -5,6 +5,26 @@ from commit messages when a version is released (see [CONTRIBUTING.md](CONTRIBUT
 
 <!-- version list -->
 
+## v0.5.3 (2027-01-02)
+
+### Bug Fixes
+
+- Start on newer Linux systems such as Ubuntu 24.04 and Linux Mint 22
+  ([#9](https://github.com/irishukulele/Hoardling3D/pull/9),
+  [`8c82354`](https://github.com/irishukulele/Hoardling3D/commit/8c8235441a5e514424aa3e4584efadad3508424e))
+
+### Continuous Integration
+
+- Start jobs again when GitHub had no computer free for them
+  ([#10](https://github.com/irishukulele/Hoardling3D/pull/10),
+  [`cc269bb`](https://github.com/irishukulele/Hoardling3D/commit/cc269bb8cba74ab1408f51ca56209219ae98305c))
+
+### Documentation
+
+- List the changes since 0.4.0 in the changelog
+  ([`b10ce2c`](https://github.com/irishukulele/Hoardling3D/commit/b10ce2c81c478b98f8101f4e0ee60335b7a92a67))
+
+
 ## v0.5.2 (2027-01-01)
 
 ### Bug Fixes
